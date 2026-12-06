@@ -110,6 +110,13 @@ abstract class StemikApi {
   Future<void> deleteStudent(String id);
   Future<void> updateSubscription(String id, DbRow patch);
 
+  /// «Система на обслуговуванні» (sql/0025): maintenance_mode,
+  /// maintenance_message, maintenance_since.
+  Future<DbRow?> fetchMaintenance();
+
+  /// Superadmin only.
+  Future<void> setMaintenanceMode(bool on, String? message);
+
   /// Moves the lessons left on a subscription to another course
   /// (transfer_subscription, sql/0024); [surcharge] is the extra paid, by
   /// [surchargeMethod]. Returns the new subscription.

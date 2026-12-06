@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../maintenance.dart';
 import '../../services/updates.dart';
 import '../admin/parent_accounts_screen.dart';
 import '../admin/print_costs_screen.dart';
@@ -82,6 +83,7 @@ class MoreScreen extends StatelessWidget {
           ),
           if (store.isAdmin) ...[
             const SectionTitle('Адміністрування'),
+            if (store.isSuperAdmin) const Card(child: MaintenanceSwitch()),
             Card(
               child: Column(
                 children: [

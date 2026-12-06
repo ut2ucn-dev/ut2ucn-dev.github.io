@@ -330,6 +330,17 @@ class SupabaseApi implements StemikApi {
       _guard(() => _sb.from('subscriptions').update(patch).eq('id', id));
 
   @override
+  Future<DbRow?> fetchMaintenance() => _guard(() async {
+    final res = await _sb.rpc('maintenance_status');
+    final list = res is List ? res : [res];
+    return list.isEmpty || list.first == null ? null : Map<String, dynamic>.from(list.first as Map);
+  });
+
+  @override
+  Future<void> setMaintenanceMode(bool on, String? message) =>
+      _guard(() => _sb.rpc('set_maintenance_mode', params: {'p_on': on, 'p_message': on ? message : null}));
+
+  @override
   Future<DbRow> transferSubscription({
     required String id,
     required String course,

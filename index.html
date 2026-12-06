@@ -366,6 +366,28 @@
   .print-filament-row.field select{ flex:1; min-width:0; }
   .print-filament-row.field .print-weight-input{ width:66px; flex:0 0 66px; padding-left:8px; padding-right:6px; }
   .print-remove{ width:34px; flex:0 0 34px; padding:6px; display:inline-flex; justify-content:center; }
+  .maintenance-overlay{ position:fixed; inset:0; z-index:5000; display:flex; align-items:center; justify-content:center; padding:16px;
+    background:color-mix(in srgb, var(--paper) 55%, transparent); backdrop-filter:blur(6px) grayscale(0.6); -webkit-backdrop-filter:blur(6px) grayscale(0.6); }
+  .maintenance-card{ max-width:440px; width:100%; background:var(--card); border:1px solid var(--line); border-radius:20px; padding:28px 24px; text-align:center;
+    box-shadow:0 20px 60px rgba(20,18,50,0.22); }
+  .maintenance-emoji{ font-size:40px; line-height:1; margin-bottom:10px; }
+  .maintenance-title{ font-family:var(--font-display); font-weight:800; font-size:21px; margin-bottom:8px; }
+  .maintenance-text{ color:var(--ink-soft); font-size:14px; line-height:1.5; white-space:pre-line; }
+  .maintenance-since{ color:var(--ink-soft); font-size:12px; margin-top:8px; }
+  .maintenance-actions{ display:flex; gap:8px; justify-content:center; margin-top:18px; flex-wrap:wrap; }
+  .studio-shell.maintenance-blocked{ filter:grayscale(0.7); opacity:0.55; pointer-events:none; user-select:none; }
+  .maintenance-banner{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:space-between; background:var(--alert-soft); color:var(--alert-text);
+    border:1px solid var(--alert); border-radius:12px; padding:10px 14px; margin-bottom:14px; font-weight:600; font-size:13px; }
+  .maintenance-toggle{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:16px; display:flex; flex-direction:column; gap:10px; }
+  .maintenance-toggle.on{ border-color:var(--alert); background:var(--alert-soft); }
+  .maintenance-switch{ display:flex; align-items:center; gap:12px; cursor:pointer; position:relative; }
+  .maintenance-switch input{ position:absolute; opacity:0; width:1px; height:1px; }
+  .maintenance-slider{ flex:0 0 42px; height:24px; border-radius:999px; background:var(--line-strong); position:relative; transition:background .15s ease; }
+  .maintenance-slider::after{ content:''; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.25); transition:transform .15s ease; }
+  .maintenance-switch input:checked + .maintenance-slider{ background:var(--alert); }
+  .maintenance-switch input:checked + .maintenance-slider::after{ transform:translateX(18px); }
+  .maintenance-switch input:focus-visible + .maintenance-slider{ outline:2px solid var(--brand); outline-offset:2px; }
+  .maintenance-message{ width:100%; box-sizing:border-box; border:1px solid var(--line-strong); border-radius:10px; padding:9px 10px; font-family:var(--font-body); font-size:13.5px; background:var(--paper); color:var(--ink); }
   .link-btn{ background:none; border:none; padding:2px 0; color:var(--brand-text); font-family:var(--font-body); font-weight:600; font-size:12.5px; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
   .link-btn:hover{ color:var(--brand); }
   .sub-purchase-title{ font-family:var(--font-display); font-weight:700; font-size:13px; color:var(--brand-text); }
@@ -897,6 +919,11 @@ let toastListeners = [];
 let toastIdCounter = 0;
 function showToast(message, type) {
   type = type || "success";
+  // A change refused because the CRM went into maintenance: show the
+  // banner right away instead of waiting for the next check.
+  if (typeof message === "string" && message.indexOf("на обслуговуванні") !== -1) {
+    window.dispatchEvent(new Event("stemik-maintenance-check"));
+  }
   const id = ++toastIdCounter;
   toastListeners.forEach(fn => fn({
     id,
@@ -8508,6 +8535,151 @@ function PayrollTab({
 // Shell (post-login layout)
 // ---------------------------------------------------------------
 
+// ---------------------------------------------------------------
+// «Система на обслуговуванні» (sql/0025). A superadmin switches it on in
+// Адміністрування; while it's on, everyone else sees a banner over the
+// CRM and can't use it — and the database refuses their changes anyway.
+// ---------------------------------------------------------------
+function useMaintenance() {
+  const [state, setState] = useState({
+    on: false,
+    message: null,
+    since: null
+  });
+  const refresh = useCallback(async () => {
+    const {
+      data,
+      error
+    } = await sb.rpc("maintenance_status");
+    if (error) return; // not migrated yet, or offline: keep what we know
+    const row = Array.isArray(data) ? data[0] : data;
+    setState({
+      on: !!(row && row.maintenance_mode),
+      message: row ? row.maintenance_message : null,
+      since: row ? row.maintenance_since : null
+    });
+  }, []);
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 30000);
+    const onCheck = () => refresh();
+    window.addEventListener("focus", onCheck);
+    window.addEventListener("stemik-maintenance-check", onCheck);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("focus", onCheck);
+      window.removeEventListener("stemik-maintenance-check", onCheck);
+    };
+  }, [refresh]);
+  return {
+    ...state,
+    refresh
+  };
+}
+function formatDateTimeShort(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleString("uk-UA", {
+    day: "numeric",
+    month: "long",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+function MaintenanceOverlay({
+  maintenance,
+  onSignOut
+}) {
+  useLockBodyScroll();
+  return ReactDOM.createPortal(/*#__PURE__*/React.createElement("div", {
+    className: "maintenance-overlay",
+    role: "alertdialog",
+    "aria-modal": "true",
+    "aria-labelledby": "maintenance-title"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-emoji",
+    "aria-hidden": "true"
+  }, "🛠️"), /*#__PURE__*/React.createElement("div", {
+    id: "maintenance-title",
+    className: "maintenance-title"
+  }, "Система на обслуговуванні"), /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-text"
+  }, maintenance.message || "Зараз ми оновлюємо CRM. Вносити й переглядати дані тимчасово не можна — спробуйте трохи пізніше."), maintenance.since && /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-since"
+  }, "З ", formatDateTimeShort(maintenance.since)), /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-actions"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn primary",
+    onClick: maintenance.refresh
+  }, "Перевірити знову"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn ghost",
+    onClick: onSignOut
+  }, "Вийти")), /*#__PURE__*/React.createElement("div", {
+    className: "hint",
+    style: {
+      marginTop: 12,
+      marginBottom: 0
+    }
+  }, "Сторінка відкриється сама, щойно обслуговування закінчиться."))), document.body);
+}
+// Superadmin only, at the top of Адміністрування.
+function MaintenanceToggle({
+  maintenance
+}) {
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function apply(on) {
+    if (on && !(await confirmDialog("Увімкнути режим обслуговування? Усі, крім суперадміністраторів, побачать банер і не зможуть працювати в CRM, доки ви його не вимкнете.", {
+      title: "Режим обслуговування",
+      confirmLabel: "Так, увімкнути"
+    }))) return;
+    setSaving(true);
+    const {
+      error
+    } = await sb.rpc("set_maintenance_mode", {
+      p_on: on,
+      p_message: on ? message : null
+    });
+    setSaving(false);
+    if (error) return showToast(error.message, "error");
+    showToast(on ? "Режим обслуговування увімкнено" : "Режим обслуговування вимкнено — CRM знову доступна");
+    if (!on) setMessage("");
+    maintenance.refresh();
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-toggle" + (maintenance.on ? " on" : "")
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "maintenance-switch"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    role: "switch",
+    checked: maintenance.on,
+    disabled: saving,
+    onChange: e => apply(e.target.checked)
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "maintenance-slider",
+    "aria-hidden": "true"
+  }), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("span", {
+    className: "student-name"
+  }, "Система на обслуговуванні"), /*#__PURE__*/React.createElement("span", {
+    className: "students-sub",
+    style: {
+      display: "block"
+    }
+  }, maintenance.on ? `Увімкнено${maintenance.since ? " з " + formatDateTimeShort(maintenance.since) : ""}. Інші користувачі бачать банер і не можуть працювати.` : "Вимкнено. Увімкніть на час оновлень — усі, крім суперадміністраторів, не зможуть працювати в CRM."))), !maintenance.on && /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    className: "maintenance-message",
+    value: message,
+    maxLength: 200,
+    placeholder: "Повідомлення для користувачів (необов'язково), напр. «Оновлюємо систему до 18:00»",
+    onChange: e => setMessage(e.target.value)
+  }), maintenance.on && maintenance.message && /*#__PURE__*/React.createElement("div", {
+    className: "students-sub"
+  }, "Повідомлення: «", maintenance.message, "»"));
+}
 function Shell({
   session,
   profile,
@@ -8517,6 +8689,8 @@ function Shell({
 }) {
   const isSuperAdmin = profile.role === "superadmin";
   const isAdmin = profile.role === "admin" || isSuperAdmin;
+  const maintenance = useMaintenance();
+  const maintenanceBlocked = maintenance.on && !isSuperAdmin;
   // Restore which tab was open before a browser-forced reload (see
   // readCachedNav) — but only values this profile is actually allowed to
   // land on, in case the cache is left over from a different role on the
@@ -8580,10 +8754,15 @@ function Shell({
   }
   return /*#__PURE__*/React.createElement("div", {
     className: "studio-app"
-  }, /*#__PURE__*/React.createElement("div", {
+  }, maintenanceBlocked && /*#__PURE__*/React.createElement(MaintenanceOverlay, {
+    maintenance: maintenance,
+    onSignOut: () => sb.auth.signOut()
+  }), /*#__PURE__*/React.createElement("div", {
     className: "bg-grid"
   }), /*#__PURE__*/React.createElement("div", {
-    className: "studio-shell"
+    className: "studio-shell" + (maintenanceBlocked ? " maintenance-blocked" : ""),
+    inert: maintenanceBlocked ? "" : undefined,
+    "aria-hidden": maintenanceBlocked ? "true" : undefined
   }, /*#__PURE__*/React.createElement("div", {
     className: "studio-sidebar"
   }, /*#__PURE__*/React.createElement("div", {
@@ -8786,7 +8965,19 @@ function Shell({
     size: 15
   }), " Вийти")), /*#__PURE__*/React.createElement("div", {
     className: "studio-main"
-  }, section === "admin" && !adminTeacher && adminSection === "users" && /*#__PURE__*/React.createElement(AdminUserList, {
+  }, isSuperAdmin && maintenance.on && /*#__PURE__*/React.createElement("div", {
+    className: "maintenance-banner",
+    role: "status"
+  }, /*#__PURE__*/React.createElement("span", null, "🛠️ Режим обслуговування увімкнено — інші користувачі зараз не можуть працювати в CRM."), section === "admin" && !adminTeacher ? null : /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "link-btn",
+    onClick: () => {
+      setSection("admin");
+      setAdminTeacher(null);
+    }
+  }, "Перейти до перемикача")), section === "admin" && !adminTeacher && isSuperAdmin && /*#__PURE__*/React.createElement(MaintenanceToggle, {
+    maintenance: maintenance
+  }), section === "admin" && !adminTeacher && adminSection === "users" && /*#__PURE__*/React.createElement(AdminUserList, {
     onSelect: selectTeacher,
     currentUserId: profile.id,
     isSuperAdmin: isSuperAdmin

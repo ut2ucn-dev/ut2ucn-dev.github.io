@@ -19,8 +19,9 @@ select st.name                                            as "Учень",
        s.total_lessons                                    as "Всього",
        s.remaining_lessons                                as "Залишок зараз",
        u.used                                             as "Відмічено занять",
-       s.total_lessons - u.used                           as "Має бути залишок",
-       (s.total_lessons - s.remaining_lessons) - u.used   as "Списано зайвих",
+       m.moved                                            as "Перенесено на інший курс",
+       s.total_lessons - u.used - m.moved                 as "Має бути залишок",
+       (s.total_lessons - s.remaining_lessons) - u.used - m.moved as "Списано зайвих",
        s.id                                               as "id абонемента"
 from public.subscriptions s
 join public.students st on st.id = s.student_id
@@ -28,8 +29,14 @@ cross join lateral (
   select count(*)::int as used from public.lesson_attendance a
   where a.subscription_id = s.id and a.status <> 'absent'
 ) u
+-- Lessons moved to another course (sql/0024) left this subscription
+-- without being used here.
+cross join lateral (
+  select coalesce(sum(n.total_lessons), 0)::int as moved from public.subscriptions n
+  where n.transferred_from = s.id
+) m
 where s.status <> 'cancelled'
-  and s.total_lessons - s.remaining_lessons <> u.used
+  and s.total_lessons - s.remaining_lessons <> u.used + m.moved
 order by st.name, s.purchased_at;
 
 -- Step 2 (changes data): to fix ONE subscription from the list, put its id

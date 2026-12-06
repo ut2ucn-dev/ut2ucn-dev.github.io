@@ -689,6 +689,24 @@ class DemoApi implements StemikApi {
   Future<void> updateSubscription(String id, DbRow patch) =>
       _io(() => subscriptions.firstWhere((s) => s['id'] == id).addAll(patch));
 
+  /// sql/0025 in memory.
+  DbRow maintenanceRow = {'maintenance_mode': false, 'maintenance_message': null, 'maintenance_since': null};
+
+  @override
+  Future<DbRow?> fetchMaintenance() => _io(() => Map<String, dynamic>.from(maintenanceRow));
+
+  @override
+  Future<void> setMaintenanceMode(bool on, String? message) => _io(() {
+    if (profiles.firstWhere((p) => p['id'] == _meId)['role'] != 'superadmin') {
+      throw ServerRejected('Лише суперадміністратор може вмикати й вимикати режим обслуговування.');
+    }
+    maintenanceRow = {
+      'maintenance_mode': on,
+      'maintenance_message': on && (message ?? '').trim().isNotEmpty ? message!.trim() : null,
+      'maintenance_since': on ? DateTime.now().toUtc().toIso8601String() : null,
+    };
+  });
+
   @override
   Future<DbRow> transferSubscription({
     required String id,
