@@ -104,6 +104,7 @@ class _PrintStatsState extends State<_PrintStats> {
   Future<void> _fetch() async {
     final store = context.storeRead;
     setState(() => _loading = true);
+    store.loadPrintDirectory();
     final rows = await store.fetch(() => store.api.fetchPrintCosts(isoDate(_from), isoDate(_to)));
     if (!mounted) return;
     setState(() {
@@ -135,9 +136,20 @@ class _PrintStatsState extends State<_PrintStats> {
       for (final g in groups) _row(g.key, pluralModels(g.count), g.total),
     ];
     final byCourse = groupBy((r) => r.course ?? 'Без напрямку');
-    final byPrinter = groupBy((r) => r.printerName ?? 'Принтер не вказано');
-    final byFilament = groupBy(
-      (r) => r.filamentMaterial == null ? 'Пластик не вказано' : filamentLabel(r.filamentMaterial, r.filamentColor),
+    // A model printed in parts counts towards each of its printers and
+    // filaments, with that part's own cost (sql/0024).
+    final store = context.store;
+    final printerNames = {for (final p in store.printers) p.id: p.name};
+    final filamentNames = {for (final f in store.filaments) f.id: filamentLabel(f.material, f.color)};
+    String printerName(String? id) => id == null ? 'Принтер не вказано' : printerNames[id] ?? 'Принтер видалено';
+    String filamentName(String? id) => id == null ? 'Пластик не вказано' : filamentNames[id] ?? 'Пластик видалено';
+    final byPrinter = groupShares(costed, (r) => [for (final it in r.costItems) (printerName(it.printerId), it.cost)]);
+    final byFilament = groupShares(
+      costed,
+      (r) => [
+        for (final it in r.costItems)
+          for (final f in it.filaments) (filamentName(f.filamentId), f.materialCost),
+      ],
     );
 
     return RefreshIndicator(

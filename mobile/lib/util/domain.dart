@@ -172,6 +172,29 @@ String? printSummary(double? weightG, double? minutes) {
   ].join(' · ');
 }
 
+/// The works row patch for print data in parts (works.print_parts,
+/// sql/0024), with the summary columns the database would derive: total
+/// weight and time, first printer and filament.
+Map<String, Object?> printPartsPatch(List<Map<String, Object?>> parts) {
+  double weight = 0;
+  num minutes = 0;
+  for (final p in parts) {
+    minutes += (p['minutes'] as num?) ?? 0;
+    for (final f in (p['filaments'] as List?) ?? const []) {
+      weight += (((f as Map)['weight_g']) as num?)?.toDouble() ?? 0;
+    }
+  }
+  final first = parts.isEmpty ? null : parts.first;
+  final firstFilaments = (first?['filaments'] as List?) ?? const [];
+  return {
+    'print_parts': parts,
+    'weight_g': weight,
+    'print_minutes': minutes,
+    'printer_id': first?['printer_id'],
+    'filament_id': firstFilaments.isEmpty ? null : (firstFilaments.first as Map)['filament_id'],
+  };
+}
+
 /// One decimal at most, as formatMoneyless() on the web.
 String formatGrams(num g) {
   final v = (g * 10).round() / 10;
@@ -179,6 +202,30 @@ String formatGrams(num g) {
 }
 
 /// "3 моделі", "5 моделей".
+/// Totals per key where each row may count towards several keys with its
+/// own share (a model printed on two printers); count is rows per key.
+List<({String key, int count, double total})> groupShares<T>(
+  List<T> rows,
+  List<(String, double)> Function(T row) shares,
+) {
+  final map = <String, ({String key, int count, double total})>{};
+  for (final r in rows) {
+    final seen = <String>{};
+    for (final (key, amount) in shares(r)) {
+      final g = map[key];
+      map[key] = (key: key, count: (g?.count ?? 0) + (seen.add(key) ? 1 : 0), total: (g?.total ?? 0) + amount);
+    }
+  }
+  return map.values.toList()..sort((a, b) => b.total.compareTo(a.total));
+}
+
+/// What a row of report_paid (money received, sql/0024) was.
+String incomeKindLabel(String? kind) => switch (kind) {
+  'subscription' => 'Абонемент',
+  'surcharge' => 'Доплата за перенесення абонемента',
+  _ => 'Заняття',
+};
+
 String pluralUk(int n, String one, String few, String many) {
   final m10 = n % 10, m100 = n % 100;
   if (m10 == 1 && m100 != 11) return '$n $one';

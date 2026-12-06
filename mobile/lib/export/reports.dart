@@ -113,6 +113,7 @@ ExportDoc studioReportDoc({
   required List<Map<String, dynamic>> debt,
   required List<Map<String, dynamic>> subscriptions,
   required List<Map<String, dynamic>> excused,
+  List<Map<String, dynamic>> certificates = const [],
 }) {
   num n(String k) => (summary[k] as num?) ?? 0;
   num amount(Object? v) => v is num ? v : num.tryParse('$v') ?? 0;
@@ -130,26 +131,57 @@ ExportDoc studioReportDoc({
     period: _period(from, to),
     fileStem: _stem(title, from, to),
     summary: [
-      ('Оплачено · ${n('paid_count')} занять', formatMoney(n('paid_total'))),
+      ('Надходження', formatMoney(n('paid_total'))),
+      ('  готівка', formatMoney(n('income_cash'))),
+      ('  картка', formatMoney(n('income_card'))),
+      if (n('income_unknown') > 0) ('  спосіб не вказано', formatMoney(n('income_unknown'))),
+      ('Оплачено сертифікатом · ${n('certificate_count')} занять', formatMoney(n('certificate_total'))),
+      (
+        'Списано з абонементів · ${n('subscription_used_count')} занять (не нові гроші)',
+        formatMoney(n('subscription_used_total')),
+      ),
       ('Заборгованість · ${n('debt_count')} занять', formatMoney(n('debt_total'))),
       ('Невикористані заняття (станом на зараз)', '${n('unused_subscription_lessons') + n('unused_excused_count')}'),
     ],
     tables: [
       ExportTable(
-        title: 'Оплачено',
+        title: 'Надходження',
         columns: const [
           ExportColumn('Дата', kind: ColKind.date, width: 12),
           ExportColumn('Учень', width: 26),
+          ExportColumn('Що', width: 18),
           ExportColumn('Напрямок', width: 24),
           ExportColumn('Оплата', width: 14),
           ExportColumn('Сума', kind: ColKind.money, width: 14),
         ],
         rows: [
           for (final r in paidRows)
-            [r['lesson_date'], r['student_name'], r['course'], pm(r['payment_method']), amount(r['amount'])],
+            [
+              r['lesson_date'],
+              r['student_name'],
+              incomeKindLabel(r['kind'] as String?),
+              r['course'],
+              r['payment_method'] == null ? 'не вказано' : pm(r['payment_method']),
+              amount(r['amount']),
+            ],
         ],
-        total: ['Разом', null, null, null, paidRows.fold<num>(0, (s, r) => s + amount(r['amount']))],
-        empty: 'За цей період оплачених занять немає.',
+        total: ['Разом', null, null, null, null, paidRows.fold<num>(0, (s, r) => s + amount(r['amount']))],
+        empty: 'За цей період надходжень немає.',
+      ),
+      ExportTable(
+        title: 'Оплачено сертифікатом',
+        columns: const [
+          ExportColumn('Дата', kind: ColKind.date, width: 12),
+          ExportColumn('Учень', width: 26),
+          ExportColumn('Напрямок', width: 24),
+          ExportColumn('Сума', kind: ColKind.money, width: 14),
+        ],
+        rows: [
+          for (final r in [...certificates]..sort(byDateThenName))
+            [r['lesson_date'], r['student_name'], r['course'], amount(r['amount'])],
+        ],
+        total: ['Разом', null, null, certificates.fold<num>(0, (s, r) => s + amount(r['amount']))],
+        empty: 'За цей період занять за сертифікатом немає.',
       ),
       ExportTable(
         title: 'Заборгованість',

@@ -148,7 +148,7 @@ void main() {
     final before = store.pendingPrintCount;
     await tester.tap(find.text('Не надруковано').first);
     await tester.pumpAndSettle();
-    expect(find.text('Вага моделі'), findsNothing, reason: 'no form before marking');
+    expect(find.text('Дані друку'), findsNothing, reason: 'no form before marking');
     expect(store.pendingPrintCount, before - 1);
 
     // Added afterwards from the chip.
@@ -158,10 +158,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Готово'));
     await tester.pump();
-    expect(find.text('Вкажіть вагу моделі в грамах'), findsOneWidget);
+    expect(find.text('вкажіть час друку'), findsOneWidget);
 
-    await tester.enterText(find.widgetWithText(TextField, 'Вага моделі'), '37,5');
     await tester.enterText(find.widgetWithText(TextField, 'Час друку'), '1');
+    await tester.tap(find.text('Готово'));
+    await tester.pump();
+    expect(find.text('вкажіть вагу кожного пластику в грамах'), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Вага'), '37,5');
     await tester.tap(find.text('Готово'));
     await tester.pumpAndSettle();
     // Through the outbox to the server.

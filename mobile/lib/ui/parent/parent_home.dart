@@ -1411,6 +1411,8 @@ class _SubscriptionRow extends StatelessWidget {
     final used = s.totalLessons - s.remainingLessons;
     final state = s.status == 'cancelled'
         ? _Pill('Скасовано', fg: c.inkSoft, bg: c.sand)
+        : s.status == 'transferred'
+        ? _Pill('Перенесено', fg: c.inkSoft, bg: c.sand)
         : s.remainingLessons > 0
         ? _Pill('Активний', fg: c.successText, bg: c.successSoft)
         : _Pill('Використано', fg: c.inkSoft, bg: c.sand);
@@ -1432,7 +1434,9 @@ class _SubscriptionRow extends StatelessWidget {
                   style: TextStyle(color: c.inkSoft, fontSize: 12),
                 ),
                 Text(
-                  'Використано $used з ${s.totalLessons} · залишилось ${s.remainingLessons}',
+                  s.status == 'transferred'
+                      ? 'Залишок занять перенесено на інший курс'
+                      : 'Використано $used з ${s.totalLessons} · залишилось ${s.remainingLessons}',
                   style: TextStyle(color: c.inkSoft, fontSize: 12),
                 ),
                 const SizedBox(height: 6),

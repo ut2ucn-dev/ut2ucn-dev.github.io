@@ -843,6 +843,7 @@ function SubscriptionsCard({ subs }) {
       : subs.map(s => {
         const used = s.total_lessons - s.remaining_lessons;
         const state = s.status === "cancelled" ? h("span", { className: "pill grey" }, "Скасовано")
+          : s.status === "transferred" ? h("span", { className: "pill grey" }, "Перенесено")
           : s.remaining_lessons > 0 ? h("span", { className: "pill green" }, "Активний")
           : h("span", { className: "pill grey" }, "Використано");
         return h("div", { key: s.id, className: "sub" },
@@ -850,7 +851,7 @@ function SubscriptionsCard({ subs }) {
           h("div", { style: { flex: 1, minWidth: 0 } },
             h("div", { className: "nm" }, s.course || "Абонемент"),
             h("div", { className: "meta" }, `Придбано ${fmtDateFull(String(s.purchased_at).slice(0, 10))}${Number(s.total_price) > 0 ? " · " + money(s.total_price) : ""}`),
-            h("div", { className: "meta" }, `Використано ${used} з ${s.total_lessons} · залишилось ${s.remaining_lessons}`)),
+            h("div", { className: "meta" }, s.status === "transferred" ? "Залишок занять перенесено на інший курс" : `Використано ${used} з ${s.total_lessons} · залишилось ${s.remaining_lessons}`)),
           state);
       }));
 }

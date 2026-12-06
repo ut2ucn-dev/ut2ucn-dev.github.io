@@ -138,11 +138,45 @@ class Work {
   String? get printerId => raw['printer_id'] as String?;
   String? get filamentId => raw['filament_id'] as String?;
 
+  /// The printers and filaments it was printed with (sql/0024). Old data
+  /// with one printer and one filament reads as a single part.
+  List<PrintPart> get parts {
+    final list = raw['print_parts'];
+    if (list is List && list.isNotEmpty) {
+      return [for (final p in list) PrintPart(Map<String, dynamic>.from(p as Map))];
+    }
+    if (weightG == null && printMinutes == null && printerId == null && filamentId == null) return const [];
+    return [
+      PrintPart({
+        'printer_id': printerId,
+        'minutes': printMinutes,
+        'filaments': [
+          {'filament_id': filamentId, 'weight_g': weightG},
+        ],
+      }),
+    ];
+  }
+
+  int get partCount => raw['print_parts'] is List ? (raw['print_parts'] as List).length : (parts.isEmpty ? 0 : 1);
+
   /// A photo taken on this device that hasn't been uploaded yet.
   String? get localPhoto => raw['_local_photo'] as String?;
   bool get pending => raw['_pending'] == true;
 
   Work copyWith(Map<String, dynamic> patch) => Work({...raw, ...patch});
+}
+
+/// One printer of a model printed in parts, with its filaments.
+class PrintPart {
+  final Map<String, dynamic> raw;
+  PrintPart(this.raw);
+
+  String? get printerId => raw['printer_id'] as String?;
+  double? get minutes => _num(raw['minutes']);
+  List<({String? filamentId, double? weightG})> get filaments => [
+    for (final f in (raw['filaments'] as List?) ?? const [])
+      (filamentId: (f as Map)['filament_id'] as String?, weightG: _num(f['weight_g'])),
+  ];
 }
 
 class Subscription {
@@ -158,6 +192,13 @@ class Subscription {
   String get purchasedAt => (raw['purchased_at'] as String?) ?? '';
   String? get paymentMethod => raw['payment_method'] as String?;
   String get status => (raw['status'] as String?) ?? 'active';
+
+  /// Set when it was made by moving the lessons left on another
+  /// subscription to a new course (sql/0024).
+  String? get transferredFrom => raw['transferred_from'] as String?;
+  double get surchargeAmount => _num(raw['surcharge_amount']) ?? 0;
+  String? get surchargeMethod => raw['surcharge_method'] as String?;
+  bool get isActive => status == 'active' && remainingLessons > 0;
 
   /// Purchase dates are stored as midnight UTC of the chosen day (see
   /// sql/0016), so the first 10 characters are always that day.
@@ -229,6 +270,38 @@ class PrintCost {
   double? get electricityCost => _num(raw['electricity_cost']);
   double? get depreciationCost => _num(raw['depreciation_cost']);
   double? get totalCost => _num(raw['total_cost']);
+  String? get printerId => raw['printer_id'] as String?;
+  String? get filamentId => raw['filament_id'] as String?;
+  int get partCount => raw['print_parts'] is List ? (raw['print_parts'] as List).length : 1;
+
+  /// Cost per printer and per filament (work_costs.items, sql/0024): a
+  /// model printed in parts counts towards each of them with its share.
+  List<({String? printerId, double cost, List<({String? filamentId, double materialCost})> filaments})> get costItems {
+    final items = raw['cost_items'];
+    if (items is List && items.isNotEmpty) {
+      return [
+        for (final it in items.cast<Map>())
+          (
+            printerId: it['printer_id'] as String?,
+            cost:
+                (_num(it['electricity_cost']) ?? 0) +
+                (_num(it['depreciation_cost']) ?? 0) +
+                (_num(it['material_cost']) ?? 0),
+            filaments: [
+              for (final f in ((it['filaments'] as List?) ?? const []).cast<Map>())
+                (filamentId: f['filament_id'] as String?, materialCost: _num(f['material_cost']) ?? 0),
+            ],
+          ),
+      ];
+    }
+    return [
+      (
+        printerId: printerId,
+        cost: totalCost ?? 0,
+        filaments: [(filamentId: filamentId, materialCost: materialCost ?? 0)],
+      ),
+    ];
+  }
 }
 
 /// A parents' portal account (parent_accounts). The phone is digits with
