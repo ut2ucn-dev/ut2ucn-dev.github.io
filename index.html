@@ -343,6 +343,7 @@
   .payment-chip{ font-size:11.5px; padding:6px 11px; gap:4px; }
   .payment-chip .sub-hint{ font-family:var(--font-mono); font-weight:700; opacity:0.85; }
   .payment-amount{ font-family:var(--font-mono); font-weight:700; font-size:11.5px; color:var(--success-text); margin-left:auto; display:inline-flex; align-items:center; gap:6px; }
+  .payment-amount.from-sub{ color:var(--ink-soft); font-weight:600; cursor:help; }
   .discount-original-price{ font-family:var(--font-mono); font-weight:600; font-size:10.5px; color:var(--ink-soft); text-decoration:line-through; }
   .discount-input-row{ display:inline-flex; align-items:center; gap:5px; }
   .discount-input{
@@ -2962,7 +2963,10 @@ function StudentCardModal({
     className: "tag roster-count"
   }, (PAYMENT_METHODS.find(pm => pm.value === p.payment_method) || {}).label || p.payment_method), p.discount_percent > 0 && /*#__PURE__*/React.createElement("span", {
     className: "tag roster-count"
-  }, "−", p.discount_percent, "%"))), /*#__PURE__*/React.createElement("span", {
+  }, "−", p.discount_percent, "%"))), p.payment_method === "subscription" ? /*#__PURE__*/React.createElement("span", {
+    className: "payment-amount from-sub",
+    title: `Вартість цього заняття в абонементі — ${formatMoney(p.amount)}. Гроші за абонемент враховано в день його купівлі.`
+  }, "з абонемента") : /*#__PURE__*/React.createElement("span", {
     className: "payment-amount"
   }, p.discount_percent > 0 && p.lesson && p.lesson.price_amount != null && /*#__PURE__*/React.createElement("span", {
     className: "discount-original-price"
@@ -4438,7 +4442,10 @@ function AttendanceControls({
     onClick: () => choosePayment(pm.value)
   }, pm.label, pm.value === "subscription" && (record.payment_method === "subscription" && usedSubscription || subscription) && /*#__PURE__*/React.createElement("span", {
     className: "sub-hint"
-  }, " ", (record.payment_method === "subscription" && usedSubscription || subscription).remaining_lessons, "/", (record.payment_method === "subscription" && usedSubscription || subscription).total_lessons, spareSubscriptions > 0 ? ` +${spareSubscriptions}` : "")))), record.payment_method && !buying && /*#__PURE__*/React.createElement("span", {
+  }, " ", (record.payment_method === "subscription" && usedSubscription || subscription).remaining_lessons, "/", (record.payment_method === "subscription" && usedSubscription || subscription).total_lessons, spareSubscriptions > 0 ? ` +${spareSubscriptions}` : "")))), record.payment_method === "subscription" && !buying && /*#__PURE__*/React.createElement("span", {
+    className: "payment-amount from-sub",
+    title: `Вартість цього заняття в абонементі — ${formatMoney(record.amount)}. Гроші за абонемент враховано в день його купівлі.`
+  }, "з абонемента"), record.payment_method && record.payment_method !== "subscription" && !buying && /*#__PURE__*/React.createElement("span", {
     className: "payment-amount"
   }, currentDiscount > 0 && lesson.price_amount != null && /*#__PURE__*/React.createElement("span", {
     className: "discount-original-price"

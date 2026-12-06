@@ -619,10 +619,18 @@ class _PaymentsTab extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Text(
-                        formatMoney(p.amount),
-                        style: TextStyle(fontWeight: FontWeight.w800, color: c.successText),
-                      ),
+                      // From a subscription: no money that day (counted
+                      // when the subscription was bought, sql/0024).
+                      if (p.paymentMethod == 'subscription')
+                        Text(
+                          'з абонемента',
+                          style: TextStyle(fontWeight: FontWeight.w700, color: c.inkSoft),
+                        )
+                      else
+                        Text(
+                          formatMoney(p.amount),
+                          style: TextStyle(fontWeight: FontWeight.w800, color: c.successText),
+                        ),
                     ],
                   ),
                 ),

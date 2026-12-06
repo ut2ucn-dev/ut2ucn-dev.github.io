@@ -633,6 +633,19 @@ class _AttendanceControlsState extends State<AttendanceControls> {
 
   Widget _amount(BuildContext context, Attendance r, double discount) {
     final c = context.c;
+    // Not money received: the subscription's price was counted on the day
+    // it was bought (sql/0024).
+    if (r.paymentMethod == 'subscription') {
+      return Tooltip(
+        message:
+            'Вартість цього заняття в абонементі — ${formatMoney(r.amount)}. '
+            'Гроші за абонемент враховано в день його купівлі.',
+        child: Text(
+          'з абонемента',
+          style: TextStyle(fontWeight: FontWeight.w700, color: c.inkSoft),
+        ),
+      );
+    }
     final base = widget.lesson.priceAmount;
     final printExtra = r.printEnabled && r.paymentMethod != 'subscription'
         ? (r.printPrice ?? defaultPrintPrice(widget.data.rateCardByCourse[widget.lesson.course]))
