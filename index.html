@@ -353,6 +353,18 @@
   .discount-percent-sign{ font-family:var(--font-mono); font-size:12px; font-weight:700; color:var(--ink-soft); }
   .sub-purchase{ display:flex; flex-direction:column; gap:8px; margin-top:4px; padding:11px 12px; border:1.5px dashed var(--brand); border-radius:12px; background:var(--brand-soft); }
   .sub-edit-row{ display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; margin-top:7px; }
+  .money-split{ display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:18px; }
+  .money-split-cell{ background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; }
+  .money-split-label{ font-size:12px; color:var(--ink-soft); font-weight:600; }
+  .money-split-value{ font-family:var(--font-display); font-size:20px; font-weight:700; margin-top:2px; }
+  .print-part{ border:1px solid var(--line); border-radius:12px; padding:10px 12px; margin-bottom:10px; background:var(--card); }
+  .print-part-head{ display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+  .print-part-title{ font-family:var(--font-display); font-weight:700; font-size:13px; color:var(--brand-text); }
+  .print-part .field-row{ margin-bottom:6px; }
+  .print-filament-row.field{ display:flex; flex-direction:row; align-items:center; gap:6px; margin-bottom:6px; }
+  .print-filament-row.field select{ flex:1; min-width:0; }
+  .print-filament-row.field .print-weight-input{ width:66px; flex:0 0 66px; padding-left:8px; padding-right:6px; }
+  .print-remove{ width:34px; flex:0 0 34px; padding:6px; display:inline-flex; justify-content:center; }
   .link-btn{ background:none; border:none; padding:2px 0; color:var(--brand-text); font-family:var(--font-body); font-weight:600; font-size:12.5px; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
   .link-btn:hover{ color:var(--brand); }
   .sub-purchase-title{ font-family:var(--font-display); font-weight:700; font-size:13px; color:var(--brand-text); }
@@ -2251,6 +2263,200 @@ function ProfileModal({
 // since students are now a single shared roster), and contact info.
 // ---------------------------------------------------------------
 
+// Moves the lessons left on a subscription to another course or group
+// (transfer_subscription(), sql/0024). If a lesson from a subscription
+// costs more there, the admin chooses: re-credit with an extra payment or
+// without one.
+function subscriptionStatusLabel(sub) {
+  if (sub.status === "cancelled") return "Скасовано";
+  if (sub.status === "transferred") return "Перенесено на інший курс";
+  if (sub.status === "completed") return "Використано повністю";
+  return "Активний";
+}
+function TransferSubscriptionModal({
+  sub,
+  lessons,
+  onDone,
+  onCancel
+}) {
+  const lessonsLeft = sub.remaining_lessons;
+  const oldPerLesson = sub.total_lessons > 0 ? Number(sub.total_price) / sub.total_lessons : 0;
+  const [course, setCourse] = useState("");
+  const [format, setFormat] = useState("group");
+  const [date, setDate] = useState(todayStr());
+  const [rate, setRate] = useState(null);
+  const [surcharge, setSurcharge] = useState("");
+  const [method, setMethod] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useLockBodyScroll();
+  useEscapeClose(onCancel);
+  function chooseCourse(c) {
+    setCourse(c);
+    // The format the child already has lessons in on that course, if any.
+    const last = [...(lessons || [])].filter(l => l.course === c).sort((a, b) => b.date.localeCompare(a.date))[0];
+    if (last && last.format) setFormat(last.format);
+  }
+  useEffect(() => {
+    setRate(null);
+    if (!course) return;
+    sb.from("rate_cards_safe").select("*").eq("course", course).maybeSingle().then(({
+      data
+    }) => setRate(data || {}));
+  }, [course]);
+  // A rate card's subscription price is for 4 lessons.
+  const newSubPrice = rate ? Number(rate["price_sub_" + format]) || Number(rate.price_subscription) || 0 : 0;
+  const newPerLesson = newSubPrice / 4;
+  const dearer = !!course && rate != null && newPerLesson - oldPerLesson > 0.005;
+  const cheaper = !!course && rate != null && newPerLesson > 0 && oldPerLesson - newPerLesson > 0.005;
+  const difference = Math.round((newPerLesson - oldPerLesson) * lessonsLeft * 100) / 100;
+  useEffect(() => {
+    setSurcharge(dearer ? String(difference) : "");
+  }, [dearer, difference]);
+  async function transfer(withSurcharge) {
+    if (!course) return setError("Оберіть курс");
+    const amount = withSurcharge ? Number(surcharge) || 0 : 0;
+    if (withSurcharge && !(amount > 0)) return setError("Вкажіть суму доплати");
+    if (withSurcharge && !method) return setError("Вкажіть, як внесено доплату");
+    setError("");
+    setSaving(true);
+    const {
+      error: err
+    } = await sb.rpc("transfer_subscription", {
+      p_subscription_id: sub.id,
+      p_course: course,
+      p_surcharge: amount,
+      p_surcharge_method: withSurcharge ? method : null,
+      p_date: date
+    });
+    setSaving(false);
+    if (err) return setError(err.message);
+    showToast(withSurcharge ? `Абонемент перенесено, доплата ${formatMoney(amount)}` : "Абонемент перенесено");
+    onDone();
+  }
+  return ReactDOM.createPortal(/*#__PURE__*/React.createElement("div", {
+    className: "overlay",
+    onClick: onCancel
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "modal transfer-modal",
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "modal-title"
+  }, "Перенести абонемент", /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn ghost",
+    onClick: onCancel
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "x"
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "hint",
+    style: {
+      marginTop: -6,
+      marginBottom: 12
+    }
+  }, sub.course, " → залишок ", pluralUk(lessonsLeft, "заняття", "заняття", "занять"), oldPerLesson > 0 ? ` по ${formatMoney(oldPerLesson)}` : "", ". Абонемент переходить разом із дитиною на інший курс чи групу."), /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "field-label"
+  }, "Новий курс"), /*#__PURE__*/React.createElement("select", {
+    value: course,
+    onChange: e => chooseCourse(e.target.value)
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "Оберіть курс…"), COURSE_OPTIONS.map(c => /*#__PURE__*/React.createElement("option", {
+    key: c,
+    value: c
+  }, c)))), /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "field-label"
+  }, "Формат занять"), /*#__PURE__*/React.createElement("div", {
+    className: "chip-wrap"
+  }, FORMAT_OPTIONS.map(f => /*#__PURE__*/React.createElement("button", {
+    key: f.value,
+    type: "button",
+    className: "chip payment-chip" + (format === f.value ? " selected" : ""),
+    onClick: () => setFormat(f.value)
+  }, f.label)))), /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "field-label"
+  }, "Діє з"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: date,
+    onChange: e => setDate(e.target.value)
+  })), dearer && /*#__PURE__*/React.createElement("div", {
+    className: "sub-purchase"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "sub-purchase-title"
+  }, "Ціна відрізняється"), /*#__PURE__*/React.createElement("div", {
+    className: "students-sub"
+  }, "На курсі «", course, "» (", formatLabel(format), ") заняття з абонемента коштує ", formatMoney(newPerLesson), ", а в поточному абонементі — ", formatMoney(oldPerLesson), ". Різниця за ", pluralUk(lessonsLeft, "заняття", "заняття", "занять"), ": ", formatMoney(difference), "."), /*#__PURE__*/React.createElement("div", {
+    className: "attend-line"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "attend-line-label"
+  }, "Доплата"), /*#__PURE__*/React.createElement("div", {
+    className: "discount-input-row"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: "0",
+    step: "1",
+    className: "discount-input",
+    style: {
+      width: 90
+    },
+    value: surcharge,
+    onChange: e => setSurcharge(e.target.value)
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "discount-percent-sign"
+  }, "грн"))), /*#__PURE__*/React.createElement("div", {
+    className: "attend-line"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "attend-line-label"
+  }, "Оплата"), /*#__PURE__*/React.createElement("div", {
+    className: "chip-wrap"
+  }, SUBSCRIPTION_PAYMENT_METHODS.map(pm => /*#__PURE__*/React.createElement("button", {
+    key: pm.value,
+    type: "button",
+    className: "chip payment-chip" + (method === pm.value ? " selected" : ""),
+    onClick: () => setMethod(pm.value)
+  }, pm.label))))), cheaper && /*#__PURE__*/React.createElement("div", {
+    className: "hint"
+  }, "На новому курсі заняття з абонемента дешевше (", formatMoney(newPerLesson), "). Заняття перенесуться за ціною поточного абонемента."), error && /*#__PURE__*/React.createElement("div", {
+    className: "login-error",
+    style: {
+      marginTop: 10
+    }
+  }, error), /*#__PURE__*/React.createElement("div", {
+    className: "modal-actions",
+    style: {
+      display: "flex",
+      gap: 8,
+      justifyContent: "flex-end",
+      flexWrap: "wrap",
+      marginTop: 14
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn ghost",
+    onClick: onCancel
+  }, "Скасувати"), dearer ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn",
+    disabled: saving,
+    onClick: () => transfer(false)
+  }, "Перезарахувати без доплати"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn primary",
+    disabled: saving,
+    onClick: () => transfer(true)
+  }, "Перезарахувати з доплатою")) : /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn primary",
+    disabled: saving || !course || rate == null,
+    onClick: () => transfer(false)
+  }, "Перенести")))), document.body);
+}
 function StudentCardModal({
   student,
   showPhoto,
@@ -2269,7 +2475,8 @@ function StudentCardModal({
   const [loading, setLoading] = useState(true);
   const [preview, setPreview] = useState(null);
   const [activeTab, setActiveTab] = useState("profile");
-  useEscapeClose(preview ? null : onClose);
+  const [transferSub, setTransferSub] = useState(null);
+  useEscapeClose(preview || transferSub ? null : onClose);
   useLockBodyScroll();
   const loadSubscriptions = useCallback(() => {
     if (!showPhoto) return;
@@ -2524,7 +2731,7 @@ function StudentCardModal({
     key: sub.id,
     className: "portfolio-row",
     style: {
-      opacity: sub.status === "cancelled" ? 0.55 : 1
+      opacity: sub.status === "cancelled" || sub.status === "transferred" ? 0.55 : 1
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -2535,7 +2742,9 @@ function StudentCardModal({
     className: "student-name"
   }, sub.course), /*#__PURE__*/React.createElement("div", {
     className: "students-sub"
-  }, sub.status === "cancelled" ? "Скасовано" : sub.status === "completed" ? "Використано повністю" : "Активний", sub.total_price > 0 && ` · ${formatMoney(sub.total_price)}`, subscriptionPaymentLabel(sub.payment_method) && ` · ${subscriptionPaymentLabel(sub.payment_method)}`), /*#__PURE__*/React.createElement("div", {
+  }, subscriptionStatusLabel(sub), sub.total_price > 0 && ` · ${formatMoney(sub.total_price)}`, subscriptionPaymentLabel(sub.payment_method) && ` · ${subscriptionPaymentLabel(sub.payment_method)}`), sub.transferred_from && /*#__PURE__*/React.createElement("div", {
+    className: "students-sub"
+  }, "Перенесено з курсу «", (subscriptions.find(x => x.id === sub.transferred_from) || {}).course || "—", "»", Number(sub.surcharge_amount) > 0 ? ` · доплата ${formatMoney(sub.surcharge_amount)}${subscriptionPaymentLabel(sub.surcharge_method) ? " (" + subscriptionPaymentLabel(sub.surcharge_method).toLowerCase() + ")" : ""}` : " · без доплати"), /*#__PURE__*/React.createElement("div", {
     className: "sub-edit-row"
   }, /*#__PURE__*/React.createElement("span", {
     className: "students-sub"
@@ -2578,13 +2787,25 @@ function StudentCardModal({
     onChange: e => setSubscriptionRemaining(sub, e.target.value)
   }), /*#__PURE__*/React.createElement("span", {
     className: "students-sub"
-  }, "/ ", sub.total_lessons), /*#__PURE__*/React.createElement("button", {
+  }, "/ ", sub.total_lessons), sub.status === "active" && sub.remaining_lessons > 0 && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn ghost",
+    onClick: () => setTransferSub(sub)
+  }, "Перенести"), sub.status !== "transferred" && /*#__PURE__*/React.createElement("button", {
     type: "button",
     className: "studio-btn ghost",
     onClick: () => toggleSubscriptionStatus(sub)
   }, sub.status === "cancelled" ? "Відновити" : "Скасувати"))), /*#__PURE__*/React.createElement("div", {
     className: "hint"
-  }, "Залишок можна виправити вручну, якщо сталася помилка."))), activeTab === "history" && (sorted.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, "Залишок можна виправити вручну, якщо сталася помилка. «Перенести» — якщо дитина переходить на інший курс чи в іншу групу: залишок занять переходить разом із нею."), transferSub && /*#__PURE__*/React.createElement(TransferSubscriptionModal, {
+    sub: transferSub,
+    lessons: lessons,
+    onCancel: () => setTransferSub(null),
+    onDone: () => {
+      setTransferSub(null);
+      loadSubscriptions();
+    }
+  }))), activeTab === "history" && (sorted.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "empty-state"
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty-mascot"
@@ -3599,7 +3820,8 @@ function formatPrintMinutes(minutes) {
 }
 function workPrintSummary(work) {
   if (!work || work.weight_g == null && work.print_minutes == null) return null;
-  return [work.weight_g != null ? formatMoneyless(work.weight_g) + " г" : null, work.print_minutes != null ? formatPrintMinutes(work.print_minutes) + " год" : null].filter(Boolean).join(" · ");
+  const parts = Array.isArray(work.print_parts) ? work.print_parts.length : 0;
+  return [work.weight_g != null ? formatMoneyless(work.weight_g) + " г" : null, work.print_minutes != null ? formatPrintMinutes(work.print_minutes) + " год" : null, parts > 1 ? pluralUk(parts, "принтер", "принтери", "принтерів") : null].filter(Boolean).join(" · ");
 }
 function formatMoneyless(n) {
   return (Math.round((Number(n) || 0) * 10) / 10).toLocaleString("uk-UA");
@@ -3612,6 +3834,23 @@ function readLastPrintChoice() {
     return {};
   }
 }
+// Up to 10 printers per model, each with up to 10 filaments (a model
+// printed in parts and assembled). Saved as works.print_parts; the
+// database derives the summary columns and the cost (sql/0024).
+const MAX_PRINT_PARTS = 10;
+const MAX_PART_FILAMENTS = 10;
+function workPrintParts(work) {
+  if (work && Array.isArray(work.print_parts) && work.print_parts.length) return work.print_parts;
+  if (work && (work.weight_g != null || work.print_minutes != null || work.printer_id || work.filament_id)) return [{
+    printer_id: work.printer_id || null,
+    minutes: work.print_minutes,
+    filaments: [{
+      filament_id: work.filament_id || null,
+      weight_g: work.weight_g
+    }]
+  }];
+  return [];
+}
 function PrintDataModal({
   work,
   title,
@@ -3619,50 +3858,103 @@ function PrintDataModal({
   onCancel
 }) {
   const last = readLastPrintChoice();
-  const initialMinutes = work && work.print_minutes != null ? Math.round(Number(work.print_minutes)) : null;
-  const [weight, setWeight] = useState(work && work.weight_g != null ? String(work.weight_g) : "");
-  const [hours, setHours] = useState(initialMinutes != null ? String(Math.floor(initialMinutes / 60)) : "");
-  const [mins, setMins] = useState(initialMinutes != null ? String(initialMinutes % 60) : "");
-  const [printerId, setPrinterId] = useState(work && work.printer_id || last.printer_id || "");
-  const [filamentId, setFilamentId] = useState(work && work.filament_id || last.filament_id || "");
+  const toEditPart = p => {
+    const m = p.minutes != null ? Math.round(Number(p.minutes)) : null;
+    return {
+      printerId: p.printer_id || "",
+      hours: m != null ? String(Math.floor(m / 60)) : "",
+      mins: m != null ? String(m % 60) : "",
+      filaments: (p.filaments && p.filaments.length ? p.filaments : [{}]).map(f => ({
+        filamentId: f.filament_id || "",
+        weight: f.weight_g != null ? String(f.weight_g) : ""
+      }))
+    };
+  };
+  const blankPart = () => ({
+    printerId: last.printer_id || "",
+    hours: "",
+    mins: "",
+    filaments: [{
+      filamentId: last.filament_id || "",
+      weight: ""
+    }]
+  });
+  const existing = workPrintParts(work);
+  const [parts, setParts] = useState(existing.length ? existing.map(toEditPart) : [blankPart()]);
   const [printers, setPrinters] = useState([]);
   const [filaments, setFilaments] = useState([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useLockBodyScroll();
   useEffect(() => {
+    const usedPrinters = new Set(existing.map(p => p.printer_id));
+    const usedFilaments = new Set(existing.flatMap(p => (p.filaments || []).map(f => f.filament_id)));
     Promise.all([sb.from("printers_safe").select("id, name, active").order("name"), sb.from("filaments_safe").select("id, material, color, active").order("material")]).then(([pr, fr]) => {
-      const ps = (pr.data || []).filter(p => p.active || work && p.id === work.printer_id);
-      const fs = (fr.data || []).filter(f => f.active || work && f.id === work.filament_id);
+      const ps = (pr.data || []).filter(p => p.active || usedPrinters.has(p.id));
+      const fs = (fr.data || []).filter(f => f.active || usedFilaments.has(f.id));
       setPrinters(ps);
       setFilaments(fs);
       // A remembered choice that's since been hidden falls back to "none".
-      setPrinterId(id => ps.some(p => p.id === id) ? id : ps.length === 1 ? ps[0].id : "");
-      setFilamentId(id => fs.some(f => f.id === id) ? id : fs.length === 1 ? fs[0].id : "");
+      setParts(list => list.map(p => ({
+        ...p,
+        printerId: ps.some(x => x.id === p.printerId) ? p.printerId : ps.length === 1 ? ps[0].id : "",
+        filaments: p.filaments.map(f => ({
+          ...f,
+          filamentId: fs.some(x => x.id === f.filamentId) ? f.filamentId : fs.length === 1 ? fs[0].id : ""
+        }))
+      })));
     });
   }, []);
+  const updatePart = (i, patch) => setParts(list => list.map((p, k) => k === i ? {
+    ...p,
+    ...patch
+  } : p));
+  const updateFilament = (i, j, patch) => setParts(list => list.map((p, k) => k === i ? {
+    ...p,
+    filaments: p.filaments.map((f, m) => m === j ? {
+      ...f,
+      ...patch
+    } : f)
+  } : p));
+  const partMinutes = p => (Number(p.hours) || 0) * 60 + (Number(p.mins) || 0);
+  const totalWeight = parts.reduce((s, p) => s + p.filaments.reduce((t, f) => t + (Number(f.weight) || 0), 0), 0);
+  const totalMinutes = parts.reduce((s, p) => s + partMinutes(p), 0);
   async function save(e) {
     if (e) e.preventDefault();
-    const w = Number(weight);
-    const totalMinutes = (Number(hours) || 0) * 60 + (Number(mins) || 0);
-    if (!(w > 0)) return setError("Вкажіть вагу моделі в грамах");
-    if (!(totalMinutes > 0)) return setError("Вкажіть час друку");
+    for (let i = 0; i < parts.length; i++) {
+      const label = parts.length > 1 ? `Принтер ${i + 1}: ` : "";
+      if (!(partMinutes(parts[i]) > 0)) return setError(label + "вкажіть час друку");
+      if (parts[i].filaments.some(f => !(Number(f.weight) > 0))) return setError(label + "вкажіть вагу кожного пластику в грамах");
+    }
     setError("");
     setSaving(true);
     try {
       localStorage.setItem(LAST_PRINT_CHOICE_KEY, JSON.stringify({
-        printer_id: printerId || null,
-        filament_id: filamentId || null
+        printer_id: parts[0].printerId || null,
+        filament_id: parts[0].filaments[0].filamentId || null
       }));
     } catch (err) {}
     await onSave({
-      weight_g: w,
-      print_minutes: totalMinutes,
-      printer_id: printerId || null,
-      filament_id: filamentId || null
+      print_parts: parts.map(p => ({
+        printer_id: p.printerId || null,
+        minutes: partMinutes(p),
+        filaments: p.filaments.map(f => ({
+          filament_id: f.filamentId || null,
+          weight_g: Number(f.weight)
+        }))
+      }))
     });
     setSaving(false);
   }
+  const numberInput = (value, onChange, placeholder, extra) => /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: "0",
+    inputMode: "decimal",
+    value,
+    placeholder,
+    onChange: e => onChange(e.target.value),
+    ...extra
+  });
   return ReactDOM.createPortal(/*#__PURE__*/React.createElement("div", {
     className: "overlay",
     onClick: onCancel
@@ -3684,78 +3976,113 @@ function PrintDataModal({
       marginTop: -6,
       marginBottom: 12
     }
-  }, title), /*#__PURE__*/React.createElement("div", {
+  }, title), parts.map((p, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    className: "print-part"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "print-part-head"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "print-part-title"
+  }, parts.length > 1 ? `Принтер ${i + 1}` : "Принтер"), parts.length > 1 && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "link-btn",
+    onClick: () => setParts(list => list.filter((_, k) => k !== i))
+  }, "Прибрати")), /*#__PURE__*/React.createElement("div", {
     className: "field-row"
   }, /*#__PURE__*/React.createElement("div", {
     className: "field"
-  }, /*#__PURE__*/React.createElement("label", {
-    className: "field-label"
-  }, "Вага моделі, г"), /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    min: "0",
-    step: "0.1",
-    inputMode: "decimal",
-    value: weight,
-    autoFocus: true,
-    placeholder: "42",
-    onChange: e => setWeight(e.target.value)
-  })), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("select", {
+    value: p.printerId,
+    onChange: e => updatePart(i, {
+      printerId: e.target.value
+    })
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, printers.length ? "Оберіть принтер…" : "Принтери ще не додані"), printers.map(x => /*#__PURE__*/React.createElement("option", {
+    key: x.id,
+    value: x.id
+  }, x.name)))), /*#__PURE__*/React.createElement("div", {
     className: "field"
-  }, /*#__PURE__*/React.createElement("label", {
-    className: "field-label"
-  }, "Час друку"), /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     className: "print-time-row"
-  }, /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    min: "0",
+  }, numberInput(p.hours, v => updatePart(i, {
+    hours: v
+  }), "2", {
     step: "1",
     inputMode: "numeric",
-    value: hours,
-    placeholder: "2",
-    onChange: e => setHours(e.target.value)
+    "aria-label": "Години друку",
+    autoFocus: i === 0
   }), /*#__PURE__*/React.createElement("span", {
     className: "students-sub"
-  }, "год"), /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    min: "0",
+  }, "год"), numberInput(p.mins, v => updatePart(i, {
+    mins: v
+  }), "15", {
+    step: "1",
     max: "59",
-    step: "1",
     inputMode: "numeric",
-    value: mins,
-    placeholder: "15",
-    onChange: e => setMins(e.target.value)
+    "aria-label": "Хвилини друку"
   }), /*#__PURE__*/React.createElement("span", {
     className: "students-sub"
-  }, "хв")))), /*#__PURE__*/React.createElement("div", {
-    className: "field"
-  }, /*#__PURE__*/React.createElement("label", {
-    className: "field-label"
-  }, "Принтер"), /*#__PURE__*/React.createElement("select", {
-    value: printerId,
-    onChange: e => setPrinterId(e.target.value)
+  }, "хв")))), p.filaments.map((f, j) => /*#__PURE__*/React.createElement("div", {
+    key: j,
+    className: "print-filament-row field"
+  }, /*#__PURE__*/React.createElement("select", {
+    value: f.filamentId,
+    onChange: e => updateFilament(i, j, {
+      filamentId: e.target.value
+    })
   }, /*#__PURE__*/React.createElement("option", {
     value: ""
-  }, printers.length ? "Оберіть принтер…" : "Принтери ще не додані"), printers.map(p => /*#__PURE__*/React.createElement("option", {
-    key: p.id,
-    value: p.id
-  }, p.name)))), /*#__PURE__*/React.createElement("div", {
-    className: "field"
-  }, /*#__PURE__*/React.createElement("label", {
-    className: "field-label"
-  }, "Пластик"), /*#__PURE__*/React.createElement("select", {
-    value: filamentId,
-    onChange: e => setFilamentId(e.target.value)
-  }, /*#__PURE__*/React.createElement("option", {
-    value: ""
-  }, filaments.length ? "Оберіть пластик…" : "Пластик ще не доданий"), filaments.map(f => /*#__PURE__*/React.createElement("option", {
-    key: f.id,
-    value: f.id
-  }, filamentLabel(f))))), /*#__PURE__*/React.createElement("div", {
+  }, filaments.length ? "Оберіть пластик…" : "Пластик ще не доданий"), filaments.map(x => /*#__PURE__*/React.createElement("option", {
+    key: x.id,
+    value: x.id
+  }, filamentLabel(x)))), numberInput(f.weight, v => updateFilament(i, j, {
+    weight: v
+  }), "42", {
+    step: "0.1",
+    className: "print-weight-input",
+    "aria-label": "Вага, г"
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "students-sub"
+  }, "г"), p.filaments.length > 1 ? /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "studio-btn ghost print-remove",
+    title: "Прибрати пластик",
+    onClick: () => updatePart(i, {
+      filaments: p.filaments.filter((_, m) => m !== j)
+    })
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "x",
+    size: 14
+  })) : /*#__PURE__*/React.createElement("span", {
+    className: "print-remove"
+  }))), p.filaments.length < MAX_PART_FILAMENTS && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "link-btn",
+    onClick: () => updatePart(i, {
+      filaments: [...p.filaments, {
+        filamentId: p.filaments[p.filaments.length - 1].filamentId,
+        weight: ""
+      }]
+    })
+  }, "+ ще пластик"))), parts.length < MAX_PRINT_PARTS && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "link-btn",
+    style: {
+      marginBottom: 10
+    },
+    onClick: () => setParts(list => [...list, blankPart()])
+  }, "+ ще принтер (модель друкувалась частинами)"), (parts.length > 1 || parts[0].filaments.length > 1) && /*#__PURE__*/React.createElement("div", {
+    className: "students-sub",
+    style: {
+      marginBottom: 8
+    }
+  }, "Разом: ", formatMoneyless(totalWeight), " г · ", formatPrintMinutes(totalMinutes), " год"), /*#__PURE__*/React.createElement("div", {
     className: "hint",
     style: {
       marginBottom: 12
     }
-  }, "Вагу й час видно у слайсері або на екрані принтера — для цієї моделі окремо."), error && /*#__PURE__*/React.createElement("div", {
+  }, "Вагу й час видно у слайсері або на екрані принтера. Якщо модель друкувалась частинами — додайте кожен принтер з його часом і пластиками."), error && /*#__PURE__*/React.createElement("div", {
     className: "login-error",
     style: {
       marginBottom: 12
@@ -7199,6 +7526,11 @@ function rateTableColumns(view) {
 // return nothing at all (enforced in Postgres, not just hidden in the UI).
 // ---------------------------------------------------------------
 
+const INCOME_KIND_LABELS = {
+  lesson: "Заняття",
+  subscription: "Абонемент",
+  surcharge: "Доплата за перенесення абонемента"
+};
 const PAYMENT_METHOD_LABELS_UK = {
   card: "Картка",
   cash: "Готівка",
@@ -7215,23 +7547,52 @@ function ReportTab() {
   const [debt, setDebt] = useState([]);
   const [unusedSubs, setUnusedSubs] = useState([]);
   const [unusedExcused, setUnusedExcused] = useState([]);
+  const [certificates, setCertificates] = useState([]);
+  const [subUsed, setSubUsed] = useState([]);
   const [expanded, setExpanded] = useState(null);
   const load = useCallback(async () => {
     setLoading(true);
-    const [sumRes, paidRes, debtRes, subsRes, excusedRes] = await Promise.all([sb.rpc("studio_report_summary", {
+    const [sumRes, paidRes, debtRes, subsRes, excusedRes, certRes, usedRes] = await Promise.all([sb.rpc("studio_report_summary", {
       p_from: from,
       p_to: to
-    }), sb.from("report_paid").select("*").gte("lesson_date", from).lte("lesson_date", to).order("lesson_date"), sb.from("report_debt").select("*").gte("lesson_date", from).lte("lesson_date", to).order("lesson_date"), sb.from("report_unused_subscriptions").select("*").order("purchased_at"), sb.from("report_unused_excused").select("*").order("lesson_date")]);
+    }), sb.from("report_paid").select("*").gte("lesson_date", from).lte("lesson_date", to).order("lesson_date"), sb.from("report_debt").select("*").gte("lesson_date", from).lte("lesson_date", to).order("lesson_date"), sb.from("report_unused_subscriptions").select("*").order("purchased_at"), sb.from("report_unused_excused").select("*").order("lesson_date"), sb.from("report_certificates").select("*").gte("lesson_date", from).lte("lesson_date", to).order("lesson_date"), sb.from("report_subscription_used").select("*").gte("lesson_date", from).lte("lesson_date", to).order("lesson_date")]);
     setSummary((sumRes.data && sumRes.data[0]) || null);
     setPaid(paidRes.data || []);
     setDebt(debtRes.data || []);
     setUnusedSubs(subsRes.data || []);
     setUnusedExcused(excusedRes.data || []);
+    setCertificates(certRes.data || []);
+    setSubUsed(usedRes.data || []);
     setLoading(false);
   }, [from, to]);
   useEffect(() => {
     load();
   }, [load]);
+  const n = key => summary && summary[key] != null ? Number(summary[key]) : 0;
+  // Money received in the period, by how it came in.
+  function moneySplit() {
+    const cells = [["Готівка", n("income_cash"), "var(--success-text)"], ["Картка", n("income_card"), "var(--brand-text)"]];
+    if (n("income_unknown") > 0) cells.push(["Спосіб не вказано", n("income_unknown"), "var(--alert-text)"]);
+    return /*#__PURE__*/React.createElement("div", {
+      className: "money-split"
+    }, cells.map(([label, value, color]) => /*#__PURE__*/React.createElement("div", {
+      key: label,
+      className: "money-split-cell"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "money-split-label"
+    }, label), /*#__PURE__*/React.createElement("div", {
+      className: "money-split-value",
+      style: {
+        color
+      }
+    }, formatMoney(value)))), n("income_unknown") > 0 && /*#__PURE__*/React.createElement("div", {
+      className: "hint",
+      style: {
+        gridColumn: "1 / -1",
+        margin: 0
+      }
+    }, "«Спосіб не вказано» — абонементи без позначки «картка/готівка». Її можна поставити в картці учня → Абонементи."));
+  }
   function detailRow(key, primary, secondary, amount) {
     return /*#__PURE__*/React.createElement("div", {
       key: key,
@@ -7332,7 +7693,7 @@ function ReportTab() {
     style: {
       marginBottom: 14
     }
-  }, "«Невикористані» — станом на зараз, незалежно від обраного періоду."), section("paid", "Оплачено", "var(--success-text)", "var(--success-soft)", summary ? formatMoney(summary.paid_total) : "0 грн", `${summary ? summary.paid_count : 0} занять · П + оплата`, paid.map(r => detailRow(r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course} · ${PAYMENT_METHOD_LABELS_UK[r.payment_method] || r.payment_method}`, r.amount)), "За цей період оплачених занять немає."), section("debt", "Заборгованість", "var(--alert-text)", "var(--alert-soft)", summary ? formatMoney(summary.debt_total) : "0 грн", `${summary ? summary.debt_count : 0} занять · П без оплати`, debt.map(r => detailRow(r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course}`, r.price_amount)), "Заборгованості за цей період немає."), section("unused", "Невикористані заняття", "var(--brand-text)", "var(--brand-soft)", summary ? summary.unused_subscription_lessons + summary.unused_excused_count : 0, "абонементи, що лишились + ВПП з оплатою", [...unusedSubs.map(r => detailRow("sub-" + r.subscription_id, r.student_name, `${r.course} · абонемент ${r.remaining_lessons}/${r.total_lessons}`, null)), ...unusedExcused.map(r => detailRow("exc-" + r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course} · ВПП, ${PAYMENT_METHOD_LABELS_UK[r.payment_method] || r.payment_method}`, r.amount))], "Невикористаних оплачених занять немає."));
+  }, "«Невикористані» — станом на зараз, незалежно від обраного періоду."), moneySplit(), section("paid", "Надходження", "var(--success-text)", "var(--success-soft)", summary ? formatMoney(summary.paid_total) : "0 грн", [`абонементи ${formatMoney(n("income_subscriptions"))}`, `разові заняття ${formatMoney(n("income_lessons"))}`, n("income_surcharges") > 0 ? `доплати ${formatMoney(n("income_surcharges"))}` : null].filter(Boolean).join(" · "), paid.map(r => detailRow(r.kind + r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${INCOME_KIND_LABELS[r.kind] || "Заняття"} · ${r.course} · ${PAYMENT_METHOD_LABELS_UK[r.payment_method] || "спосіб не вказано"}`, r.amount)), "За цей період надходжень немає."), section("certificates", "Оплачено сертифікатом", "var(--brand-text)", "var(--brand-soft)", formatMoney(n("certificate_total")), `${pluralUk(n("certificate_count"), "заняття", "заняття", "занять")} · гроші надійшли раніше, при продажу сертифіката`, certificates.map(r => detailRow(r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course}`, r.amount)), "За цей період занять за сертифікатом немає."), section("debt", "Заборгованість", "var(--alert-text)", "var(--alert-soft)", summary ? formatMoney(summary.debt_total) : "0 грн", `${summary ? summary.debt_count : 0} занять · П без оплати`, debt.map(r => detailRow(r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course}`, r.price_amount)), "Заборгованості за цей період немає."), section("unused", "Невикористані заняття", "var(--brand-text)", "var(--brand-soft)", summary ? summary.unused_subscription_lessons + summary.unused_excused_count : 0, "абонементи, що лишились + ВПП з оплатою", [...unusedSubs.map(r => detailRow("sub-" + r.subscription_id, r.student_name, `${r.course} · абонемент ${r.remaining_lessons}/${r.total_lessons}`, null)), ...unusedExcused.map(r => detailRow("exc-" + r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course} · ВПП, ${PAYMENT_METHOD_LABELS_UK[r.payment_method] || r.payment_method}`, r.amount))], "Невикористаних оплачених занять немає."), section("used", "Списано з абонементів", "var(--ink-soft)", "var(--sand)", formatMoney(n("subscription_used_total")), `${pluralUk(n("subscription_used_count"), "заняття", "заняття", "занять")} · не нові гроші: оплачено при купівлі абонемента`, subUsed.map(r => detailRow(r.id, r.student_name, `${formatDateLong(r.lesson_date)} · ${r.course}`, r.amount)), "За цей період занять з абонементів немає."));
 }
 
 // ---------------------------------------------------------------
@@ -7377,6 +7738,16 @@ function PrintCostStats() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState("course");
+  const [names, setNames] = useState({
+    printers: {},
+    filaments: {}
+  });
+  useEffect(() => {
+    Promise.all([sb.from("printers_safe").select("id, name"), sb.from("filaments_safe").select("id, material, color")]).then(([pr, fr]) => setNames({
+      printers: Object.fromEntries((pr.data || []).map(p => [p.id, p.name])),
+      filaments: Object.fromEntries((fr.data || []).map(f => [f.id, filamentLabel(f)]))
+    }));
+  }, []);
   const load = useCallback(async () => {
     setLoading(true);
     const {
@@ -7476,11 +7847,45 @@ function PrintCostStats() {
   }
   const groupRows = groups => groups.map(g => detailRow(g.key, g.key, pluralModels(g.count), g.total));
   const byCourse = groupBy(r => r.course || "Без напрямку");
-  const byPrinter = groupBy(r => r.printer_name || "Принтер не вказано");
-  const byFilament = groupBy(r => r.filament_material ? filamentLabel({
-    material: r.filament_material,
-    color: r.filament_color
-  }) : "Пластик не вказано");
+  // A model printed in parts counts towards each of its printers and
+  // filaments, with that part's own cost (work_costs.items, sql/0024).
+  function itemsOf(r) {
+    if (Array.isArray(r.cost_items) && r.cost_items.length) return r.cost_items;
+    return [{
+      printer_id: r.printer_id,
+      electricity_cost: r.electricity_cost,
+      depreciation_cost: r.depreciation_cost,
+      material_cost: r.material_cost,
+      filaments: [{
+        filament_id: r.filament_id,
+        material_cost: r.material_cost
+      }]
+    }];
+  }
+  function groupShares(sharesOf) {
+    const map = new Map();
+    costed.forEach(r => {
+      const seen = new Set();
+      sharesOf(r).forEach(([key, amount]) => {
+        const g = map.get(key) || {
+          key,
+          count: 0,
+          total: 0
+        };
+        if (!seen.has(key)) {
+          g.count++;
+          seen.add(key);
+        }
+        g.total += Number(amount) || 0;
+        map.set(key, g);
+      });
+    });
+    return [...map.values()].sort((a, b) => b.total - a.total);
+  }
+  const printerName = id => id ? names.printers[id] || "Принтер видалено" : "Принтер не вказано";
+  const filamentName = id => id ? names.filaments[id] || "Пластик видалено" : "Пластик не вказано";
+  const byPrinter = groupShares(r => itemsOf(r).map(it => [printerName(it.printer_id), (Number(it.electricity_cost) || 0) + (Number(it.depreciation_cost) || 0) + (Number(it.material_cost) || 0)]));
+  const byFilament = groupShares(r => itemsOf(r).flatMap(it => (it.filaments || []).map(f => [filamentName(f.filament_id), f.material_cost])));
   return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "payroll-range"
   }, /*#__PURE__*/React.createElement("div", {
@@ -8285,7 +8690,7 @@ function Shell({
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "chart",
     size: 17
-  })), " Звіт"), isSuperAdmin && /*#__PURE__*/React.createElement("button", {
+  })), " Звіт (бета)"), isSuperAdmin && /*#__PURE__*/React.createElement("button", {
     className: "studio-nav-btn" + (adminSection === "parents" ? " active" : ""),
     onClick: () => setAdminSection("parents")
   }, /*#__PURE__*/React.createElement("span", {
