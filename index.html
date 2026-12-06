@@ -2276,14 +2276,18 @@ function subscriptionStatusLabel(sub) {
 function TransferSubscriptionModal({
   sub,
   lessons,
+  initialCourse,
+  initialFormat,
+  initialDate,
   onDone,
   onCancel
 }) {
   const lessonsLeft = sub.remaining_lessons;
   const oldPerLesson = sub.total_lessons > 0 ? Number(sub.total_price) / sub.total_lessons : 0;
-  const [course, setCourse] = useState("");
-  const [format, setFormat] = useState("group");
-  const [date, setDate] = useState(todayStr());
+  // From a lesson: its course, format and date are filled in.
+  const [course, setCourse] = useState(initialCourse || "");
+  const [format, setFormat] = useState(initialFormat || "group");
+  const [date, setDate] = useState(initialDate || todayStr());
   const [rate, setRate] = useState(null);
   const [surcharge, setSurcharge] = useState("");
   const [method, setMethod] = useState(null);
@@ -4287,6 +4291,7 @@ function AttendanceControls({
   subscription,
   usedSubscription,
   spareSubscriptions,
+  otherSubscriptions,
   printDefault,
   onMark,
   onUnmark,
@@ -4325,6 +4330,9 @@ function AttendanceControls({
   // purchase: ask when it was bought (default: this lesson's date) and how
   // it was paid before recording anything.
   const [buying, setBuying] = useState(false);
+  // A subscription bought for another course is used here only once it is
+  // moved to this course (by hand, sql/0024).
+  const [transferring, setTransferring] = useState(null);
   const [purchaseDate, setPurchaseDate] = useState(lesson.date);
   const [purchaseMethod, setPurchaseMethod] = useState(null);
   useEffect(() => {
@@ -4442,7 +4450,31 @@ function AttendanceControls({
     type: "button",
     className: "link-btn",
     onClick: () => setBuying(true)
-  }, "+ Купити наступний абонемент")), status === "present" && buying && /*#__PURE__*/React.createElement("div", {
+  }, "+ Купити наступний абонемент")), status === "present" && !subscription && record.payment_method !== "subscription" && (otherSubscriptions || []).map(sub => /*#__PURE__*/React.createElement("div", {
+    key: "move-" + sub.id,
+    className: "attend-line"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "attend-line-label"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "link-btn",
+    onClick: () => {
+      setBuying(false);
+      setTransferring(sub);
+    }
+  }, "↪ Перенести абонемент з «", sub.course, "» (залишок ", sub.remaining_lessons, "/", sub.total_lessons, ")"))), transferring && /*#__PURE__*/React.createElement(TransferSubscriptionModal, {
+    sub: transferring,
+    lessons: [],
+    initialCourse: lesson.course,
+    initialFormat: lesson.format,
+    initialDate: lesson.date,
+    onCancel: () => setTransferring(null),
+    onDone: () => {
+      setTransferring(null);
+      // This lesson is then paid from the moved subscription.
+      onMark(lesson.id, student.id, "present", "subscription", currentDiscount);
+    }
+  }), status === "present" && buying && /*#__PURE__*/React.createElement("div", {
     className: "sub-purchase"
   }, /*#__PURE__*/React.createElement("div", {
     className: "sub-purchase-title"
@@ -4765,6 +4797,7 @@ function LessonCardModal({
       student: s,
       record: att,
       subscription: findActiveSubscription(subscriptions, s.id, lesson.course, lesson.date),
+      otherSubscriptions: subscriptions.filter(x => x.student_id === s.id && x.course !== lesson.course && x.status === "active" && x.remaining_lessons > 0),
       usedSubscription: att && att.subscription_id ? subscriptions.find(x => x.id === att.subscription_id) || null : null,
       spareSubscriptions: Math.max(0, activeSubscriptionsFor(subscriptions, s.id, lesson.course, lesson.date).length - 1),
       printDefault: printDefault,

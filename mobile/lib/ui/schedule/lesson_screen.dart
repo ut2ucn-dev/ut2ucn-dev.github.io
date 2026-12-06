@@ -578,6 +578,34 @@ class _AttendanceControlsState extends State<AttendanceControls> {
               ],
             ),
           ],
+          // A subscription bought for another course pays here only once it
+          // is moved to this course, by hand (sql/0024).
+          if (present && sub == null && r!.paymentMethod != 'subscription')
+            for (final other in widget.data.subscriptions.where(
+              (x) => x.studentId == widget.student.id && x.course != widget.lesson.course && x.isActive,
+            ))
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () async {
+                    setState(() => _buying = false);
+                    final moved = await showTransferSubscriptionDialog(
+                      context,
+                      other,
+                      course: widget.lesson.course,
+                      format: widget.lesson.format,
+                      date: widget.lesson.date,
+                    );
+                    if (moved == true && mounted) {
+                      _mark('present', method: 'subscription', discount: _r?.discountPercent ?? 0);
+                    }
+                  },
+                  icon: const Icon(Icons.subdirectory_arrow_right_rounded, size: 18),
+                  label: Text(
+                    'Перенести абонемент з «${other.course}» (залишок ${other.remainingLessons}/${other.totalLessons})',
+                  ),
+                ),
+              ),
           if (present && _buying) _purchasePanel(context),
           if (present && r!.paymentMethod != null && !_buying) ...[
             const SizedBox(height: 10),

@@ -644,23 +644,33 @@ String subscriptionStatusLabel(String status) => switch (status) {
 /// (transfer_subscription, sql/0024). When a lesson from a subscription
 /// costs more there, the admin picks: re-credit with an extra payment or
 /// without one. True once moved.
-Future<bool?> showTransferSubscriptionDialog(BuildContext context, Subscription sub) => showDialog<bool>(
+/// From a lesson, [course], [format] and [date] are that lesson's.
+Future<bool?> showTransferSubscriptionDialog(
+  BuildContext context,
+  Subscription sub, {
+  String? course,
+  String? format,
+  String? date,
+}) => showDialog<bool>(
   context: context,
-  builder: (_) => _TransferDialog(sub: sub),
+  builder: (_) => _TransferDialog(sub: sub, course: course, format: format, date: date),
 );
 
 class _TransferDialog extends StatefulWidget {
-  const _TransferDialog({required this.sub});
+  const _TransferDialog({required this.sub, this.course, this.format, this.date});
   final Subscription sub;
+  final String? course;
+  final String? format;
+  final String? date;
 
   @override
   State<_TransferDialog> createState() => _TransferDialogState();
 }
 
 class _TransferDialogState extends State<_TransferDialog> {
-  String? _course;
-  String _format = 'group';
-  DateTime _date = DateTime.now();
+  late String? _course = widget.course;
+  late String _format = widget.format ?? 'group';
+  late DateTime _date = widget.date == null ? DateTime.now() : parseDate(widget.date!);
   final _surcharge = TextEditingController();
   String? _method;
   bool _saving = false;

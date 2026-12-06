@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stemik/data/models.dart';
 import 'package:stemik/demo/demo_api.dart';
+import 'package:stemik/ui/schedule/lesson_screen.dart';
 import 'package:stemik/ui/students/student_card_screen.dart';
 import 'package:stemik/util/dates.dart';
 import 'package:stemik/util/domain.dart';
@@ -209,6 +210,52 @@ void main() {
     expect(created['surcharge_amount'], 1000);
     expect(created['surcharge_method'], 'cash');
     expect(created['total_price'], 1800);
+    await closeMacApp(tester, store);
+  }, variant: mac);
+
+  testWidgets('on a lesson of another course, the subscription can be moved there and pays for it', (tester) async {
+    final store = await pumpMacApp(tester, role: 'superadmin');
+    final api = store.api as DemoApi;
+    final lesson = api.lessons.firstWhere((l) => (l['student_ids'] as List).isNotEmpty);
+    final student = (lesson['student_ids'] as List).first as String;
+    final otherCourse = courseOptions.firstWhere((c) => c != lesson['course']);
+    api.attendance.removeWhere((a) => a['student_id'] == student);
+    api.subscriptions.removeWhere((x) => x['student_id'] == student);
+    api.subscriptions.add({..._sub('away', student), 'course': otherCourse});
+    unawaited(store.sync());
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    tester
+        .state<NavigatorState>(find.byType(Navigator).first)
+        .push(MaterialPageRoute<void>(builder: (_) => LessonScreen(lessonId: lesson['id'] as String)));
+    await tester.pumpAndSettle();
+    final name = api.students.firstWhere((x) => x['id'] == student)['name'] as String;
+    final controls = find.ancestor(of: find.text(name).first, matching: find.byType(Card)).first;
+    await tester.tap(find.descendant(of: find.byType(LessonScreen), matching: find.text('П')).first);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(controls, findsOneWidget);
+
+    final link = find.textContaining('Перенести абонемент з «$otherCourse»');
+    await tester.scrollUntilVisible(link, 200, scrollable: find.byType(Scrollable).last);
+    await tester.tap(link);
+    await tester.pumpAndSettle();
+    expect(find.text('Перенести абонемент'), findsOneWidget);
+    final plain = find.text('Перенести');
+    await tester.tap(plain.evaluate().isNotEmpty ? plain.last : find.text('Перезарахувати без доплати'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    expect(api.subscriptions.firstWhere((x) => x['id'] == 'away')['status'], 'transferred');
+    final moved = api.subscriptions.firstWhere((x) => x['transferred_from'] == 'away');
+    expect(moved['course'], lesson['course']);
+    expect(moved['purchased_at'], startsWith(lesson['date'] as String));
+    final att = api.attendance.firstWhere((a) => a['lesson_id'] == lesson['id'] && a['student_id'] == student);
+    expect(att['payment_method'], 'subscription', reason: 'the lesson is paid from the moved subscription');
     await closeMacApp(tester, store);
   }, variant: mac);
 }
