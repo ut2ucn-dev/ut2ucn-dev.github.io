@@ -330,6 +330,27 @@ class SupabaseApi implements StemikApi {
       _guard(() => _sb.from('subscriptions').update(patch).eq('id', id));
 
   @override
+  Future<DbRow> transferSubscription({
+    required String id,
+    required String course,
+    double surcharge = 0,
+    String? surchargeMethod,
+    required String date,
+  }) => _guard(() async {
+    final res = await _sb.rpc(
+      'transfer_subscription',
+      params: {
+        'p_subscription_id': id,
+        'p_course': course,
+        'p_surcharge': surcharge,
+        'p_surcharge_method': surcharge > 0 ? surchargeMethod : null,
+        'p_date': date,
+      },
+    );
+    return Map<String, dynamic>.from(res as Map);
+  });
+
+  @override
   Future<void> updateProfile(String id, DbRow patch) => _guard(() => _sb.from('profiles').update(patch).eq('id', id));
 
   @override

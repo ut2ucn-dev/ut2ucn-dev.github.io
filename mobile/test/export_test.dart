@@ -102,7 +102,12 @@ void main() {
       subscriptions: await api.fetchReportView('report_unused_subscriptions', orderBy: 'purchased_at'),
       excused: const [],
     );
-    expect(report.tables.map((t) => t.title), ['Оплачено', 'Заборгованість', 'Невикористані']);
+    expect(report.tables.map((t) => t.title), [
+      'Надходження',
+      'Оплачено сертифікатом',
+      'Заборгованість',
+      'Невикористані',
+    ]);
 
     final rows = (await api.fetchPrintCosts(from, to)).map(PrintCost.new).toList();
     final costs = printCostsDoc(rows, from, to);

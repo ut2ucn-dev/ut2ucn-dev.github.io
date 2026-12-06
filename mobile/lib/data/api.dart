@@ -109,6 +109,17 @@ abstract class StemikApi {
   Future<void> insertStudents(List<DbRow> rows);
   Future<void> deleteStudent(String id);
   Future<void> updateSubscription(String id, DbRow patch);
+
+  /// Moves the lessons left on a subscription to another course
+  /// (transfer_subscription, sql/0024); [surcharge] is the extra paid, by
+  /// [surchargeMethod]. Returns the new subscription.
+  Future<DbRow> transferSubscription({
+    required String id,
+    required String course,
+    double surcharge = 0,
+    String? surchargeMethod,
+    required String date,
+  });
   Future<void> updateProfile(String id, DbRow patch);
   Future<void> upsertRateCards(List<DbRow> rows);
   Future<void> setCalcStartDate(String? date);

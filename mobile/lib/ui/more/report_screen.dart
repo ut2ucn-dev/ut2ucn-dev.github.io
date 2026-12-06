@@ -23,7 +23,7 @@ class ReportScreenState extends State<ReportScreen> with ExportableScreen {
   late DateTime _to = dateOnly(DateTime.now());
   bool _loading = true;
   Map<String, dynamic>? _summary;
-  List<Map<String, dynamic>> _paid = [], _debt = [], _subs = [], _excused = [];
+  List<Map<String, dynamic>> _paid = [], _debt = [], _subs = [], _excused = [], _certificates = [], _used = [];
   String? _open;
 
   @override
@@ -44,6 +44,8 @@ class ReportScreenState extends State<ReportScreen> with ExportableScreen {
         api.fetchReportView('report_debt', from: from, to: to, orderBy: 'lesson_date'),
         api.fetchReportView('report_unused_subscriptions', orderBy: 'purchased_at'),
         api.fetchReportView('report_unused_excused', orderBy: 'lesson_date'),
+        api.fetchReportView('report_certificates', from: from, to: to, orderBy: 'lesson_date'),
+        api.fetchReportView('report_subscription_used', from: from, to: to, orderBy: 'lesson_date'),
       ]),
     );
     if (!mounted) return;
@@ -55,6 +57,8 @@ class ReportScreenState extends State<ReportScreen> with ExportableScreen {
       _debt = (res[2] as List).cast();
       _subs = (res[3] as List).cast();
       _excused = (res[4] as List).cast();
+      _certificates = (res[5] as List).cast();
+      _used = (res[6] as List).cast();
     });
   }
 
@@ -72,6 +76,7 @@ class ReportScreenState extends State<ReportScreen> with ExportableScreen {
       debt: _debt,
       subscriptions: _subs,
       excused: _excused,
+      certificates: _certificates,
     );
   }
 
@@ -121,22 +126,73 @@ class ReportScreenState extends State<ReportScreen> with ExportableScreen {
                 child: LoadingView(text: 'Завантаження звіту…'),
               )
             else ...[
+              // Money received in the period, by how it came in (sql/0024).
+              Row(
+                children: [
+                  Expanded(
+                    child: StatTile(
+                      icon: Icons.payments_rounded,
+                      value: formatMoney(n('income_cash')),
+                      label: 'Готівка',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: StatTile(
+                      icon: Icons.credit_card_rounded,
+                      value: formatMoney(n('income_card')),
+                      label: 'Картка',
+                    ),
+                  ),
+                ],
+              ),
+              if (n('income_unknown') > 0) ...[
+                const SizedBox(height: 10),
+                StatTile(
+                  icon: Icons.help_outline_rounded,
+                  value: formatMoney(n('income_unknown')),
+                  label: 'Спосіб не вказано — позначте «картка/готівка» в картці учня → Абонементи',
+                ),
+              ],
+              const SizedBox(height: 14),
               _section(
                 'paid',
-                'Оплачено',
+                'Надходження',
                 formatMoney(n('paid_total')),
-                '${n('paid_count')} занять · П + оплата',
+                [
+                  'абонементи ${formatMoney(n('income_subscriptions'))}',
+                  'разові заняття ${formatMoney(n('income_lessons'))}',
+                  if (n('income_surcharges') > 0) 'доплати ${formatMoney(n('income_surcharges'))}',
+                ].join(' · '),
                 c.successText,
                 c.successSoft,
                 [
                   for (final r in _paid)
                     _row(
                       '${r['student_name']}',
-                      '${formatDateLong(r['lesson_date'] as String)} · ${r['course']} · ${_pm(r['payment_method'])}',
+                      '${formatDateLong(r['lesson_date'] as String)} · ${incomeKindLabel(r['kind'] as String?)} · '
+                          '${r['course']} · ${r['payment_method'] == null ? 'спосіб не вказано' : _pm(r['payment_method'])}',
                       r['amount'],
                     ),
                 ],
-                'За цей період оплачених занять немає.',
+                'За цей період надходжень немає.',
+              ),
+              _section(
+                'certificates',
+                'Оплачено сертифікатом',
+                formatMoney(n('certificate_total')),
+                '${pluralUk(n('certificate_count').toInt(), 'заняття', 'заняття', 'занять')} · гроші надійшли раніше, при продажу сертифіката',
+                c.brandText,
+                c.brandSoft,
+                [
+                  for (final r in _certificates)
+                    _row(
+                      '${r['student_name']}',
+                      '${formatDateLong(r['lesson_date'] as String)} · ${r['course']}',
+                      r['amount'],
+                    ),
+                ],
+                'За цей період занять за сертифікатом немає.',
               ),
               _section(
                 'debt',
@@ -177,6 +233,23 @@ class ReportScreenState extends State<ReportScreen> with ExportableScreen {
                     ),
                 ],
                 'Невикористаних оплачених занять немає.',
+              ),
+              _section(
+                'used',
+                'Списано з абонементів',
+                formatMoney(n('subscription_used_total')),
+                '${pluralUk(n('subscription_used_count').toInt(), 'заняття', 'заняття', 'занять')} · не нові гроші: оплачено при купівлі абонемента',
+                c.inkSoft,
+                c.sand,
+                [
+                  for (final r in _used)
+                    _row(
+                      '${r['student_name']}',
+                      '${formatDateLong(r['lesson_date'] as String)} · ${r['course']}',
+                      r['amount'],
+                    ),
+                ],
+                'За цей період занять з абонементів немає.',
               ),
             ],
           ],

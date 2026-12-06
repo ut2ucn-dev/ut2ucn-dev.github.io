@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 import '../data/api.dart';
+import '../data/models.dart';
 import '../util/dates.dart';
 
 /// In-memory stand-in for Supabase with a made-up studio, for previews,
@@ -419,23 +420,82 @@ class DemoApi implements StemikApi {
 
   @override
   Future<DbRow?> fetchReportSummary(String from, String to) => _io(() {
-    bool inRange(DbRow a) {
-      final l = lessons.firstWhere((x) => x['id'] == a['lesson_id']);
-      final d = l['date'] as String;
-      return d.compareTo(from) >= 0 && d.compareTo(to) <= 0;
-    }
-
-    final paid = attendance.where((a) => a['status'] == 'present' && a['payment_method'] != null && inRange(a));
-    final debt = attendance.where((a) => a['status'] == 'present' && a['payment_method'] == null && inRange(a));
+    bool inRange(String d) => d.compareTo(from) >= 0 && d.compareTo(to) <= 0;
+    String lessonDate(DbRow a) => lessons.firstWhere((x) => x['id'] == a['lesson_id'])['date'] as String;
+    num sum(Iterable<DbRow> rows, String f) => rows.fold<num>(0, (s, r) => s + ((r[f] as num?) ?? 0));
+    final income = _income().where((r) => inRange(r['lesson_date'] as String)).toList();
+    final debt = attendance.where(
+      (a) => a['status'] == 'present' && a['payment_method'] == null && inRange(lessonDate(a)),
+    );
+    final certificates = attendance.where(
+      (a) => a['status'] != 'absent' && a['payment_method'] == 'certificate' && inRange(lessonDate(a)),
+    );
+    final used = attendance.where(
+      (a) => a['status'] == 'present' && a['payment_method'] == 'subscription' && inRange(lessonDate(a)),
+    );
     return {
-      'paid_total': paid.fold<num>(0, (s, a) => s + (a['amount'] as num)),
-      'paid_count': paid.length,
+      'paid_total': sum(income, 'amount'),
+      'paid_count': income.length,
+      'income_cash': sum(income.where((r) => r['payment_method'] == 'cash'), 'amount'),
+      'income_card': sum(income.where((r) => r['payment_method'] == 'card'), 'amount'),
+      'income_unknown': sum(income.where((r) => r['payment_method'] == null), 'amount'),
+      'income_lessons': sum(income.where((r) => r['kind'] == 'lesson'), 'amount'),
+      'income_subscriptions': sum(income.where((r) => r['kind'] == 'subscription'), 'amount'),
+      'income_surcharges': sum(income.where((r) => r['kind'] == 'surcharge'), 'amount'),
+      'certificate_total': sum(certificates, 'amount'),
+      'certificate_count': certificates.length,
+      'subscription_used_total': sum(used, 'amount'),
+      'subscription_used_count': used.length,
       'debt_total': debt.length * 400,
       'debt_count': debt.length,
-      'unused_subscription_lessons': subscriptions.fold<num>(0, (s, x) => s + (x['remaining_lessons'] as num)),
+      'unused_subscription_lessons': subscriptions
+          .where((x) => x['status'] == 'active')
+          .fold<num>(0, (s, x) => s + (x['remaining_lessons'] as num)),
       'unused_excused_count': 0,
     };
   });
+
+  /// report_paid (sql/0024): money received — lessons paid by card or
+  /// cash, subscriptions bought (whole price) and transfer surcharges.
+  List<DbRow> _income() {
+    String name(Object? id) => students.firstWhere((x) => x['id'] == id)['name'] as String;
+    return [
+      for (final a in attendance.where(
+        (a) => a['status'] != 'absent' && (a['payment_method'] == 'cash' || a['payment_method'] == 'card'),
+      ))
+        () {
+          final l = lessons.firstWhere((x) => x['id'] == a['lesson_id']);
+          return <String, dynamic>{
+            ...a,
+            'kind': 'lesson',
+            'lesson_date': l['date'],
+            'course': l['course'],
+            'student_name': name(a['student_id']),
+          };
+        }(),
+      for (final x in subscriptions.where((x) => x['status'] != 'cancelled'))
+        if (x['transferred_from'] == null && ((x['total_price'] as num?) ?? 0) > 0)
+          {
+            'id': x['id'],
+            'kind': 'subscription',
+            'lesson_date': (x['purchased_at'] as String).substring(0, 10),
+            'course': x['course'],
+            'payment_method': x['payment_method'],
+            'amount': x['total_price'],
+            'student_name': name(x['student_id']),
+          }
+        else if (x['transferred_from'] != null && ((x['surcharge_amount'] as num?) ?? 0) > 0)
+          {
+            'id': x['id'],
+            'kind': 'surcharge',
+            'lesson_date': (x['purchased_at'] as String).substring(0, 10),
+            'course': x['course'],
+            'payment_method': x['surcharge_method'],
+            'amount': x['surcharge_amount'],
+            'student_name': name(x['student_id']),
+          },
+    ];
+  }
 
   @override
   Future<List<DbRow>> fetchReportView(String view, {String? from, String? to, required String orderBy}) => _io(() {
@@ -451,20 +511,34 @@ class DemoApi implements StemikApi {
       };
     }
 
+    bool inRange(DbRow r) =>
+        (from == null || (r['lesson_date'] as String).compareTo(from) >= 0) &&
+        (to == null || (r['lesson_date'] as String).compareTo(to) <= 0);
+
     switch (view) {
       case 'report_paid':
-        return attendance
-            .where((a) => a['status'] == 'present' && a['payment_method'] != null)
-            .map(withLesson)
-            .toList();
+        return _income().where(inRange).toList();
       case 'report_debt':
         return attendance
             .where((a) => a['status'] == 'present' && a['payment_method'] == null)
             .map(withLesson)
+            .where(inRange)
+            .toList();
+      case 'report_certificates':
+        return attendance
+            .where((a) => a['status'] != 'absent' && a['payment_method'] == 'certificate')
+            .map(withLesson)
+            .where(inRange)
+            .toList();
+      case 'report_subscription_used':
+        return attendance
+            .where((a) => a['status'] == 'present' && a['payment_method'] == 'subscription')
+            .map(withLesson)
+            .where(inRange)
             .toList();
       case 'report_unused_subscriptions':
         return [
-          for (final s in subscriptions)
+          for (final s in subscriptions.where((s) => s['status'] == 'active'))
             {
               ...s,
               'subscription_id': s['id'],
@@ -616,6 +690,44 @@ class DemoApi implements StemikApi {
       _io(() => subscriptions.firstWhere((s) => s['id'] == id).addAll(patch));
 
   @override
+  Future<DbRow> transferSubscription({
+    required String id,
+    required String course,
+    double surcharge = 0,
+    String? surchargeMethod,
+    required String date,
+  }) => _io(() {
+    final old = subscriptions.firstWhere((s) => s['id'] == id);
+    final left = (old['remaining_lessons'] as num).toInt();
+    if (old['status'] != 'active' || left <= 0) {
+      throw ServerRejected('Переносити можна лише активний абонемент, у якому лишилися заняття.');
+    }
+    if (surcharge > 0 && surchargeMethod == null) {
+      throw ServerRejected('Вкажіть, як внесено доплату: картка чи готівка.');
+    }
+    final total = (old['total_lessons'] as num).toInt();
+    final perLesson = total > 0 ? (old['total_price'] as num) / total : 0;
+    old['remaining_lessons'] = 0;
+    old['status'] = 'transferred';
+    final created = <String, dynamic>{
+      'id': _uuid.v4(),
+      'student_id': old['student_id'],
+      'course': course,
+      'total_lessons': left,
+      'remaining_lessons': left,
+      'status': 'active',
+      'total_price': ((perLesson * left + surcharge) * 100).round() / 100,
+      'purchased_at': '${date}T00:00:00Z',
+      'payment_method': old['payment_method'],
+      'transferred_from': old['id'],
+      'surcharge_amount': surcharge,
+      'surcharge_method': surcharge > 0 ? surchargeMethod : null,
+    };
+    subscriptions.add(created);
+    return Map<String, dynamic>.from(created);
+  });
+
+  @override
   Future<void> updateProfile(String id, DbRow patch) =>
       _io(() => profiles.firstWhere((p) => p['id'] == id).addAll(patch));
 
@@ -675,10 +787,36 @@ class DemoApi implements StemikApi {
       final minutes = (w['print_minutes'] as num?)?.toDouble();
       final costed = weight != null || minutes != null;
       double r2(double v) => (v * 100).round() / 100;
-      final hours = (minutes ?? 0) / 60;
-      final material = r2((weight ?? 0) * (1 + wastePercent / 100) * ((f?['price_per_kg'] as num?) ?? 0) / 1000);
-      final electricity = r2(hours * ((p?['power_watts'] as num?) ?? 0) / 1000 * electricityTariff);
-      final depreciation = r2(hours * ((p?['depreciation_per_hour'] as num?) ?? 0));
+      // As compute_work_cost() in sql/0024: each part with its printer's
+      // time and its filaments' weight.
+      final parts = Work(w).parts;
+      var material = 0.0, electricity = 0.0, depreciation = 0.0;
+      final items = <DbRow>[];
+      for (final part in parts) {
+        final pp = printers.where((x) => x['id'] == part.printerId).firstOrNull;
+        final hours = (part.minutes ?? 0) / 60;
+        final e = r2(hours * ((pp?['power_watts'] as num?) ?? 0) / 1000 * electricityTariff);
+        final d = r2(hours * ((pp?['depreciation_per_hour'] as num?) ?? 0));
+        var m = 0.0;
+        final fils = <DbRow>[];
+        for (final fil in part.filaments) {
+          final ff = filaments.where((x) => x['id'] == fil.filamentId).firstOrNull;
+          final cost = r2((fil.weightG ?? 0) * (1 + wastePercent / 100) * ((ff?['price_per_kg'] as num?) ?? 0) / 1000);
+          m += cost;
+          fils.add({'filament_id': fil.filamentId, 'weight_g': fil.weightG, 'material_cost': cost});
+        }
+        items.add({
+          'printer_id': part.printerId,
+          'minutes': part.minutes,
+          'electricity_cost': e,
+          'depreciation_cost': d,
+          'material_cost': m,
+          'filaments': fils,
+        });
+        material += m;
+        electricity += e;
+        depreciation += d;
+      }
       out.add({
         'work_id': w['id'],
         'lesson_id': l['id'],
@@ -697,6 +835,10 @@ class DemoApi implements StemikApi {
         'electricity_cost': costed ? electricity : null,
         'depreciation_cost': costed ? depreciation : null,
         'total_cost': costed ? material + electricity + depreciation : null,
+        'printer_id': w['printer_id'],
+        'filament_id': w['filament_id'],
+        'print_parts': w['print_parts'],
+        'cost_items': costed ? items : null,
       });
     }
     out.sort((a, b) => (b['print_date'] as String).compareTo(a['print_date'] as String));

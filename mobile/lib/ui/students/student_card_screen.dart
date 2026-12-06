@@ -264,7 +264,7 @@ class _SubscriptionsTab extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Opacity(
-              opacity: s.status == 'cancelled' ? 0.55 : 1,
+              opacity: s.status == 'cancelled' || s.status == 'transferred' ? 0.55 : 1,
               child: Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
@@ -284,14 +284,18 @@ class _SubscriptionsTab extends StatelessWidget {
                       ),
                       Text(
                         [
-                          s.status == 'cancelled'
-                              ? 'Скасовано'
-                              : (s.status == 'completed' ? 'Використано повністю' : 'Активний'),
+                          subscriptionStatusLabel(s.status),
                           if (s.totalPrice > 0) formatMoney(s.totalPrice),
                           ?optionLabel(subscriptionPaymentMethods, s.paymentMethod),
                         ].join(' · '),
                         style: TextStyle(color: c.inkSoft),
                       ),
+                      if (s.transferredFrom != null)
+                        Text(
+                          'Перенесено з курсу «${subs.where((x) => x.id == s.transferredFrom).firstOrNull?.course ?? '—'}» · '
+                          '${s.surchargeAmount > 0 ? 'доплата ${formatMoney(s.surchargeAmount)}${s.surchargeMethod == null ? '' : ' (${optionLabel(subscriptionPaymentMethods, s.surchargeMethod)?.toLowerCase()})'}' : 'без доплати'}',
+                          style: TextStyle(color: c.inkSoft, fontSize: 12.5),
+                        ),
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
@@ -345,10 +349,18 @@ class _SubscriptionsTab extends StatelessWidget {
                             icon: const Icon(Icons.add_circle_outline_rounded),
                           ),
                           const Spacer(),
-                          TextButton(
-                            onPressed: () => update(s, {'status': s.status == 'cancelled' ? 'active' : 'cancelled'}),
-                            child: Text(s.status == 'cancelled' ? 'Відновити' : 'Скасувати'),
-                          ),
+                          if (s.isActive)
+                            TextButton(
+                              onPressed: () async {
+                                if (await showTransferSubscriptionDialog(context, s) == true) onChanged();
+                              },
+                              child: const Text('Перенести'),
+                            ),
+                          if (s.status != 'transferred')
+                            TextButton(
+                              onPressed: () => update(s, {'status': s.status == 'cancelled' ? 'active' : 'cancelled'}),
+                              child: Text(s.status == 'cancelled' ? 'Відновити' : 'Скасувати'),
+                            ),
                         ],
                       ),
                     ],
@@ -358,7 +370,8 @@ class _SubscriptionsTab extends StatelessWidget {
             ),
           ),
         Text(
-          'Залишок можна виправити вручну, якщо сталася помилка.',
+          'Залишок можна виправити вручну, якщо сталася помилка. «Перенести» — якщо дитина переходить на інший '
+          'курс чи в іншу групу: залишок занять переходить разом із нею.',
           style: TextStyle(color: c.inkSoft, fontSize: 12.5),
         ),
       ],
@@ -615,6 +628,253 @@ class _PaymentsTab extends StatelessWidget {
                 ),
               ),
             ),
+      ],
+    );
+  }
+}
+
+String subscriptionStatusLabel(String status) => switch (status) {
+  'cancelled' => 'Скасовано',
+  'transferred' => 'Перенесено на інший курс',
+  'completed' => 'Використано повністю',
+  _ => 'Активний',
+};
+
+/// Moves the lessons left on [sub] to another course or group
+/// (transfer_subscription, sql/0024). When a lesson from a subscription
+/// costs more there, the admin picks: re-credit with an extra payment or
+/// without one. True once moved.
+Future<bool?> showTransferSubscriptionDialog(BuildContext context, Subscription sub) => showDialog<bool>(
+  context: context,
+  builder: (_) => _TransferDialog(sub: sub),
+);
+
+class _TransferDialog extends StatefulWidget {
+  const _TransferDialog({required this.sub});
+  final Subscription sub;
+
+  @override
+  State<_TransferDialog> createState() => _TransferDialogState();
+}
+
+class _TransferDialogState extends State<_TransferDialog> {
+  String? _course;
+  String _format = 'group';
+  DateTime _date = DateTime.now();
+  final _surcharge = TextEditingController();
+  String? _method;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _surcharge.dispose();
+    super.dispose();
+  }
+
+  Subscription get sub => widget.sub;
+  double get _oldPerLesson => sub.totalLessons > 0 ? sub.totalPrice / sub.totalLessons : 0;
+
+  /// A rate card's subscription price is for 4 lessons.
+  double _newPerLesson(BuildContext context) {
+    final card = context.storeRead.data.rateCardByCourse[_course];
+    if (card == null) return 0;
+    final price = card.value('price_sub_$_format') ?? 0;
+    return (price > 0 ? price : (card.value('price_subscription') ?? 0)) / 4;
+  }
+
+  void _chooseCourse(String course) {
+    final store = context.storeRead;
+    // The format the child already has lessons in on that course, if any.
+    final lessons = store.data.lessons.where((l) => l.course == course && l.studentIds.contains(sub.studentId)).toList()
+      ..sort((a, b) => b.date.compareTo(a.date));
+    setState(() {
+      _course = course;
+      if (lessons.isNotEmpty) _format = lessons.first.format;
+      _surcharge.clear();
+    });
+  }
+
+  Future<void> _transfer({required bool withSurcharge}) async {
+    if (_course == null) return setState(() => _error = 'Оберіть курс');
+    final amount = withSurcharge ? double.tryParse(_surcharge.text.trim().replaceAll(',', '.')) ?? 0 : 0.0;
+    if (withSurcharge && amount <= 0) return setState(() => _error = 'Вкажіть суму доплати');
+    if (withSurcharge && _method == null) return setState(() => _error = 'Вкажіть, як внесено доплату');
+    setState(() {
+      _error = null;
+      _saving = true;
+    });
+    final store = context.storeRead;
+    final ok = await store.online(
+      () => store.api.transferSubscription(
+        id: sub.id,
+        course: _course!,
+        surcharge: amount,
+        surchargeMethod: _method,
+        date: isoDate(_date),
+      ),
+      done: withSurcharge ? 'Абонемент перенесено, доплата ${formatMoney(amount)}' : 'Абонемент перенесено',
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (ok) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    final left = sub.remainingLessons;
+    final newPerLesson = _course == null ? 0.0 : _newPerLesson(context);
+    final dearer = _course != null && newPerLesson - _oldPerLesson > 0.005;
+    final cheaper = _course != null && newPerLesson > 0 && _oldPerLesson - newPerLesson > 0.005;
+    final difference = ((newPerLesson - _oldPerLesson) * left * 100).round() / 100;
+    if (dearer && _surcharge.text.isEmpty) {
+      _surcharge.text = difference == difference.roundToDouble()
+          ? '${difference.round()}'
+          : difference.toStringAsFixed(2);
+    }
+    final lessonsText = pluralUk(left, 'заняття', 'заняття', 'занять');
+
+    return AlertDialog(
+      title: const Text('Перенести абонемент', style: TextStyle(fontWeight: FontWeight.w800)),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '${sub.course} → залишок $lessonsText${_oldPerLesson > 0 ? ' по ${formatMoney(_oldPerLesson)}' : ''}. '
+                'Абонемент переходить разом із дитиною на інший курс чи групу.',
+                style: TextStyle(color: c.inkSoft),
+              ),
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String>(
+                initialValue: _course,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Новий курс'),
+                hint: const Text('Оберіть курс…'),
+                items: [for (final course in courseOptions) DropdownMenuItem(value: course, child: Text(course))],
+                onChanged: (v) => v == null ? null : _chooseCourse(v),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Формат занять',
+                style: TextStyle(color: c.inkSoft, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final f in formatOptions)
+                    PickChip(
+                      label: Text(f.label),
+                      selected: _format == f.value,
+                      onSelected: (_) => setState(() {
+                        _format = f.value;
+                        _surcharge.clear();
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final d = await showDatePicker(
+                    context: context,
+                    initialDate: _date,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime(2100),
+                  );
+                  if (d != null) setState(() => _date = d);
+                },
+                icon: const Icon(Icons.event_rounded, size: 18),
+                label: Text('Діє з ${formatDateDMY(isoDate(_date))}'),
+              ),
+              if (dearer) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: c.brandSoft,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: c.brand),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'Ціна відрізняється',
+                        style: TextStyle(color: c.brandText, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'На курсі «$_course» (${formatLabel(_format)}) заняття з абонемента коштує '
+                        '${formatMoney(newPerLesson)}, а в поточному абонементі — ${formatMoney(_oldPerLesson)}. '
+                        'Різниця за $lessonsText: ${formatMoney(difference)}.',
+                        style: TextStyle(color: c.inkSoft, fontSize: 12.5),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _surcharge,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(labelText: 'Доплата', suffixText: 'грн', isDense: true),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          for (final pm in subscriptionPaymentMethods)
+                            PickChip(
+                              label: Text(pm.label),
+                              selected: _method == pm.value,
+                              onSelected: (_) => setState(() => _method = pm.value),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (cheaper)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    'На новому курсі заняття з абонемента дешевше (${formatMoney(newPerLesson)}). '
+                    'Заняття перенесуться за ціною поточного абонемента.',
+                    style: TextStyle(color: c.inkSoft, fontSize: 12.5),
+                  ),
+                ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(color: c.danger, fontWeight: FontWeight.w600),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Скасувати')),
+        if (dearer) ...[
+          OutlinedButton(
+            onPressed: _saving ? null : () => _transfer(withSurcharge: false),
+            child: const Text('Перезарахувати без доплати'),
+          ),
+          FilledButton(
+            onPressed: _saving ? null : () => _transfer(withSurcharge: true),
+            child: const Text('Перезарахувати з доплатою'),
+          ),
+        ] else
+          FilledButton(
+            onPressed: _saving || _course == null ? null : () => _transfer(withSurcharge: false),
+            child: const Text('Перенести'),
+          ),
       ],
     );
   }
