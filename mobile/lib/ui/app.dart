@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'maintenance.dart';
 import '../data/api.dart';
 import '../data/models.dart';
 import '../data/parent_portal.dart';
@@ -169,7 +170,10 @@ class _AuthGateState extends State<AuthGate> {
       case _Gate.signedOut:
         return LoginScreen(api: widget.api, parentApi: widget.parentApi, notice: _notice);
       case _Gate.ready:
-        return isAdminDesktop ? DesktopShell(onSignOut: _signOut) : HomeShell(onSignOut: _signOut);
+        return MaintenanceGate(
+          onSignOut: _signOut,
+          child: isAdminDesktop ? DesktopShell(onSignOut: _signOut) : HomeShell(onSignOut: _signOut),
+        );
     }
   }
 }

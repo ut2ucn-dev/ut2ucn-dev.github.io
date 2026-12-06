@@ -4,6 +4,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../ui/maintenance.dart';
 import '../data/store.dart';
 import '../export/export_actions.dart';
 import '../export/export_doc.dart';
@@ -760,6 +761,7 @@ class _Sidebar extends StatelessWidget {
                     group('Адміністрування'),
                     for (final s in DeskSection.admin)
                       if (!s.superOnly || store.isSuperAdmin) nav(s),
+                    if (store.isSuperAdmin) const MaintenanceSwitch(dense: true),
                   ],
                 ),
               ),
